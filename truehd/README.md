@@ -21,6 +21,35 @@ Decoding runs in three stages: an `Extractor` finds frames in a byte stream, a
 units to PCM. See the [crate documentation](https://docs.rs/truehd) for a
 worked example.
 
+`process::stream::StreamDecoder` runs the three stages as one. It takes the
+stream in fragments of any size and returns each decoded access unit with its
+sample position:
+
+```rust,no_run
+use truehd::process::stream::StreamDecoder;
+
+fn decode(input: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut decoder = StreamDecoder::for_presentation(3)?;
+    for chunk in input.chunks(4096) {
+        for frame in decoder.push_bytes(chunk)? {
+            for presentation in frame.presentations.iter() {
+                let decoded = presentation.decoded;
+                if decoded.is_duplicate {
+                    continue;
+                }
+                let pcm = &decoded.pcm_data[..decoded.sample_length];
+                println!("{} samples at {}", pcm.len(), presentation.position.absolute_sample);
+            }
+        }
+    }
+    decoder.finish()?;
+    Ok(())
+}
+```
+
+An error is final until `reset`, and a change of layout or sample rate starts a
+new epoch of the timeline.
+
 On damaged input, `Parser::reset_for_next_major_sync` and
 `Decoder::reset_for_next_major_sync` drop stream state so decoding can resume
 at the next major sync. Call both at the same point in the frame sequence, or
