@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `Decoder::decode_presentation_into` decodes into a `DecodedAccessUnit` the caller keeps, which `Default` now gives, instead of building one for every access unit: it writes every field as `decode_presentation` returns it and reuses the vectors. A caller that decodes a whole stream holds one result for it
+
 ### Changed
 - **BREAKING**: `DecoderSubstreamState` no longer has the `bypassed_lsb`, `block_data` and `block_rows` fields, since the decoder now reads a block's samples from the `Block` itself. `Decoder::decode_presentation` builds its result directly instead of cloning it out of a boxed array of every presentation
 - **BREAKING**: `BsIoSliceReader` is now an alias of `SliceBitReader`, a reader over the slice itself, and its `get_n` and `get_s` take the `UnsignedBits` and `SignedBits` traits instead of `bitstream_io`'s. `BitstreamIoReader` is unchanged
