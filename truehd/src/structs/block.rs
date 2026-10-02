@@ -181,8 +181,21 @@ impl BlockHeader {
 
 impl Block {
     pub fn read(state: &mut ParserState, reader: &mut BsIoSliceReader) -> Result<Self> {
-        let header_setup = Timer::start();
         let mut b = Block::default();
+        b.read_into(state, reader)?;
+        Ok(b)
+    }
+
+    /// [`Block::read`] into a block that is already where it will live, which `read`
+    /// would move through its `Result` and into the segment's `Vec` once more. `self`
+    /// must be freshly defaulted.
+    pub(crate) fn read_into(
+        &mut self,
+        state: &mut ParserState,
+        reader: &mut BsIoSliceReader,
+    ) -> Result<()> {
+        let header_setup = Timer::start();
+        let b = self;
 
         // block_header_exists
         if reader.get()? {
@@ -419,7 +432,6 @@ impl Block {
             bypassed_lsb.record(&mut state.perf.block_bypassed_lsb);
             let block_data = &mut b.block_data[blki];
 
-            let mut channel_data = [0i32; 16];
             let mut position_checks_needed = false;
 
             let huffman = Timer::start();
@@ -505,11 +517,8 @@ impl Block {
                     }
                 }
 
-                channel_data[chi] = audio_data;
+                block_data[chi] = audio_data;
             }
-
-            block_data[min_chan..(max_chan + 1)]
-                .copy_from_slice(&channel_data[min_chan..(max_chan + 1)]);
 
             huffman.record(&mut state.perf.block_huffman_decode);
         }
@@ -535,7 +544,7 @@ impl Block {
 
         checks.record(&mut state.perf.block_checks);
 
-        Ok(b)
+        Ok(())
     }
 
     pub fn update_decoder_state(&self, state: &mut DecoderState) -> Result<()> {
@@ -552,17 +561,7 @@ impl Block {
             block_header.update_decoder_state(state)?;
         }
 
-        let ss_state = state.substream_state_mut()?;
-        let rows = self.block_data.len();
-        ss_state.bypassed_lsb[..rows].copy_from_slice(&self.bypassed_lsb);
-        ss_state.block_data[..rows].copy_from_slice(&self.block_data);
-        // Rows past this block keep what a full 160-row copy of a zero-padded block left there.
-        if ss_state.block_rows > rows {
-            ss_state.bypassed_lsb[rows..ss_state.block_rows].fill([0; 16]);
-            ss_state.block_data[rows..ss_state.block_rows].fill([0; 16]);
-        }
-        ss_state.block_rows = rows;
-
+        // The samples stay in the block: the decoder reads them from it.
         Ok(())
     }
 }
