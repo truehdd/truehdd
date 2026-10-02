@@ -578,19 +578,12 @@ impl DecoderState {
             quantiser_step_size,
 
             order,
-            coeff,
             coeff_q,
             ..
         } = *self.substream_state()?;
 
         let samples_per_au = self.samples_per_au;
         let current_substream_index = self.substream_index;
-
-        let (max_val, min_val) = if restart_sync_word == 0x31EC {
-            (1 << 31, -(1 << 31))
-        } else {
-            (1 << 23, -(1 << 23))
-        };
 
         // A block holds the rows its own header announced. One read under another
         // block size than the decoder is at reads as zeros past its last row.
@@ -609,65 +602,39 @@ impl DecoderState {
         {
             let ss_state = &mut self.substream_state[current_substream_index];
             let decoded_sample_len = ss_state.decoded_sample_len;
+            let coeff = &ss_state.coeff;
             let coeff_state = &mut ss_state.coeff_state;
-            let rematrix_buffer = &mut ss_state.rematrix_buffer[decoded_sample_len..];
+            let rows = &mut ss_state.rematrix_buffer[decoded_sample_len..][..block_size];
+            let wide = restart_sync_word == 0x31EC;
 
-            // Shared by the channels: each one reads only what it wrote itself or
-            // loaded from its coefficient state, so it needs no clearing in between.
-            let mut state_buffer = [[0; 168]; 2];
-
-            #[allow(clippy::needless_range_loop)]
-            for chi in min_chan..=max_chan {
-                state_buffer[0][160..].copy_from_slice(&coeff_state[0][chi]);
-                state_buffer[1][160..].copy_from_slice(&coeff_state[1][chi]);
-
-                let fir_order = order[0][chi];
-                let iir_order = order[1][chi];
-                let coeff_q_shift = coeff_q[0][chi];
-                let quantiser_mask = !((1 << quantiser_step_size[chi]) - 1);
-                let fir_coeff = &coeff[0][chi];
-                let iir_coeff = &coeff[1][chi];
-
-                for blki in 0..block_size {
-                    let audio_data = block_data[blki][chi] as i64;
-                    let state_base = 160 - blki;
-
-                    let mut acc = 0i64;
-
-                    for oi in 0..fir_order {
-                        acc += (fir_coeff[oi] as i64) * (state_buffer[0][state_base + oi] as i64);
+            let filter = |chi: usize| {
+                // Zero past each filter's order (an order of zero leaves stale
+                // coefficients behind), so both can run at their full fixed length.
+                let mut fir = [0i32; 8];
+                for (tap, fir) in fir.iter_mut().enumerate() {
+                    if tap < order[0][chi] {
+                        *fir = coeff[0][chi][tap];
                     }
-
-                    for oi in 0..iir_order {
-                        acc += (iir_coeff[oi] as i64) * (state_buffer[1][state_base + oi] as i64);
+                }
+                let mut iir = [0i32; 4];
+                for (tap, iir) in iir.iter_mut().enumerate() {
+                    if tap < order[1][chi] {
+                        *iir = coeff[1][chi][tap];
                     }
-
-                    let pred = acc >> coeff_q_shift;
-                    let fir_state = audio_data + (pred & quantiser_mask);
-                    let iir_state = fir_state - pred;
-
-                    if fir_state >= max_val {
-                        bail!(DecodeError::RecorrelatorPositiveSaturation(fir_state));
-                    } else if fir_state < min_val {
-                        bail!(DecodeError::RecorrelatorNegativeSaturation(fir_state));
-                    }
-
-                    if !(min_val..max_val).contains(&iir_state) {
-                        if restart_sync_word == 0x31EC {
-                            bail!(DecodeError::FilterBInputTooWide32(iir_state));
-                        } else {
-                            bail!(DecodeError::FilterBInputTooWide24(iir_state));
-                        }
-                    }
-
-                    state_buffer[0][159 - blki] = fir_state as i32;
-                    state_buffer[1][159 - blki] = iir_state as i32;
-
-                    rematrix_buffer[blki][chi] = fir_state as i32;
                 }
 
-                coeff_state[0][chi][..].copy_from_slice(&state_buffer[0][160 - block_size..][..8]);
-                coeff_state[1][chi][..].copy_from_slice(&state_buffer[1][160 - block_size..][..8]);
+                Recorrelator {
+                    fir,
+                    iir,
+                    orders: (order[0][chi], order[1][chi]),
+                    shift: coeff_q[0][chi],
+                    mask: !((1 << quantiser_step_size[chi]) - 1),
+                }
+            };
+
+            for chi in min_chan..=max_chan {
+                let [fir, iir] = &mut coeff_state.each_mut().map(|state| &mut state[chi]);
+                recorrelate(&filter(chi), [fir, iir], block_data, rows, chi, wide)?;
             }
         }
 
@@ -972,6 +939,135 @@ fn noise_31ea(dither_seed: &mut u32, dither_shift: u32) -> [i32; 2] {
     noise
 }
 
+/// One channel's prediction filters, as a block runs them.
+#[derive(Clone, Copy, Default)]
+struct Recorrelator {
+    fir: [i32; 8],
+    iir: [i32; 4],
+    /// How many coefficients each filter has. Those past them are zero.
+    orders: (usize, usize),
+    shift: i32,
+    mask: i64,
+}
+
+/// The longest block, which is how far back a filter's states are kept while one
+/// is decoded: newest first, the block's own below the eight it started with.
+const STATE_BASE: usize = 160;
+
+/// Run one channel's filters over a block, from the residuals in `block_data` to
+/// the samples in `rows`. `history` holds the last eight states of each filter,
+/// newest first, and is brought up to date.
+fn recorrelate(
+    filter: &Recorrelator,
+    history: [&mut [i32; 8]; 2],
+    block_data: &[[i32; 16]],
+    rows: &mut [[i32; 16]],
+    chi: usize,
+    wide: bool,
+) -> Result<()> {
+    // The products of a sample are made one after the other, and most channels
+    // have fewer than the twelve of two full filters: the second filter is
+    // seldom there at all. An order past a filter's length runs it whole, zeros
+    // and all.
+    macro_rules! at_orders {
+        ($fir:literal) => {
+            match filter.orders.1 {
+                0 => recorrelate_at::<$fir, 0>(filter, history, block_data, rows, chi, wide),
+                1 => recorrelate_at::<$fir, 1>(filter, history, block_data, rows, chi, wide),
+                2 => recorrelate_at::<$fir, 2>(filter, history, block_data, rows, chi, wide),
+                3 => recorrelate_at::<$fir, 3>(filter, history, block_data, rows, chi, wide),
+                _ => recorrelate_at::<$fir, 4>(filter, history, block_data, rows, chi, wide),
+            }
+        };
+    }
+
+    match filter.orders.0 {
+        0 => at_orders!(0),
+        1 => at_orders!(1),
+        2 => at_orders!(2),
+        3 => at_orders!(3),
+        4 => at_orders!(4),
+        5 => at_orders!(5),
+        6 => at_orders!(6),
+        7 => at_orders!(7),
+        _ => at_orders!(8),
+    }
+}
+
+/// [`recorrelate`] with the first `FIR` and `IIR` coefficients of the filters,
+/// which is all of those that are not zero.
+fn recorrelate_at<const FIR: usize, const IIR: usize>(
+    filter: &Recorrelator,
+    history: [&mut [i32; 8]; 2],
+    block_data: &[[i32; 16]],
+    rows: &mut [[i32; 16]],
+    chi: usize,
+    wide: bool,
+) -> Result<()> {
+    let fir: &[i32; FIR] = filter.fir[..FIR].try_into().unwrap();
+    let iir: &[i32; IIR] = filter.iir[..IIR].try_into().unwrap();
+    let (max_val, min_val) = if wide {
+        (1i64 << 31, -(1i64 << 31))
+    } else {
+        (1i64 << 23, -(1i64 << 23))
+    };
+    let block_size = block_data.len().min(STATE_BASE);
+    let mut fir_states = [0; STATE_BASE + 8];
+    let mut iir_states = [0; STATE_BASE + 8];
+
+    fir_states[STATE_BASE..].copy_from_slice(history[0]);
+    iir_states[STATE_BASE..].copy_from_slice(history[1]);
+
+    for blki in 0..block_size {
+        let audio_data = block_data[blki][chi] as i64;
+        let state_base = STATE_BASE - blki;
+
+        let acc =
+            dot_fixed(fir, &fir_states[state_base..]) + dot_fixed(iir, &iir_states[state_base..]);
+
+        let pred = acc >> filter.shift;
+        let fir_state = audio_data + (pred & filter.mask);
+        let iir_state = fir_state - pred;
+
+        if fir_state >= max_val {
+            bail!(DecodeError::RecorrelatorPositiveSaturation(fir_state));
+        } else if fir_state < min_val {
+            bail!(DecodeError::RecorrelatorNegativeSaturation(fir_state));
+        }
+
+        if !(min_val..max_val).contains(&iir_state) {
+            if wide {
+                bail!(DecodeError::FilterBInputTooWide32(iir_state));
+            } else {
+                bail!(DecodeError::FilterBInputTooWide24(iir_state));
+            }
+        }
+
+        fir_states[state_base - 1] = fir_state as i32;
+        iir_states[state_base - 1] = iir_state as i32;
+
+        rows[blki][chi] = fir_state as i32;
+    }
+
+    history[0].copy_from_slice(&fir_states[STATE_BASE - block_size..][..8]);
+    history[1].copy_from_slice(&iir_states[STATE_BASE - block_size..][..8]);
+
+    Ok(())
+}
+
+/// Sum of the products of `a` with the first `N` values of `b`, in 64 bits. A
+/// length known at compile time unrolls into straight multiply-adds, where a
+/// run-time one pays a loop, or a vector loop's set-up, for a handful of terms.
+#[inline(always)]
+fn dot_fixed<const N: usize>(a: &[i32; N], b: &[i32]) -> i64 {
+    let b: &[i32; N] = b[..N].try_into().unwrap();
+    let mut acc = 0i64;
+    for i in 0..N {
+        acc += a[i] as i64 * b[i] as i64;
+    }
+    acc
+}
+
 /// The products of one primitive matrix that are not zero: which channels of the
 /// sample row it reads, and with which coefficients. A matrix of a 7.1 substream
 /// often reads half of the eight channels, and one that only rescales a channel
@@ -1119,6 +1215,70 @@ fn apply_matrix<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Filters run at their orders leave the rows and the states that they leave
+    /// at full length, and report the same state out of its range.
+    #[test]
+    fn filters_at_their_orders_match_full_length() {
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        let mut random = |bits: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed as i64 >> (64 - bits)) as i32
+        };
+        let (mut in_range, mut out_of_range) = (0, 0);
+
+        for round in 0..45 * 8usize {
+            let orders = (round % 9, round / 9 % 5);
+            let wide = round % 7 == 0;
+            let chi = round % 16;
+            let block_size = 8 + (random(16) as usize & 0xFFFF) % 153;
+            let residual_bits = if round % 11 == 0 { 24 } else { 16 };
+
+            let filter = Recorrelator {
+                fir: core::array::from_fn(|tap| if tap < orders.0 { random(11) } else { 0 }),
+                iir: core::array::from_fn(|tap| if tap < orders.1 { random(10) } else { 0 }),
+                orders,
+                shift: 8 + (random(4) & 7),
+                mask: !((1 << (random(3) & 3)) - 1),
+            };
+            let block_data: Vec<[i32; 16]> = (0..block_size)
+                .map(|_| core::array::from_fn(|_| random(residual_bits)))
+                .collect();
+            let history: [[i32; 8]; 2] =
+                core::array::from_fn(|_| core::array::from_fn(|_| random(20)));
+
+            let mut full_history = history;
+            let mut full_rows = vec![[0x5a5a5a5a; 16]; block_size];
+            let [fir, iir] = &mut full_history.each_mut();
+            let full =
+                recorrelate_at::<8, 4>(&filter, [fir, iir], &block_data, &mut full_rows, chi, wide);
+
+            let mut history = history;
+            let mut rows = vec![[0x5a5a5a5a; 16]; block_size];
+            let [fir, iir] = &mut history.each_mut();
+            let at_orders = recorrelate(&filter, [fir, iir], &block_data, &mut rows, chi, wide);
+
+            match (&at_orders, &full) {
+                (Ok(()), Ok(())) => {
+                    assert_eq!(rows, full_rows, "round {round}");
+                    assert_eq!(history, full_history, "round {round}");
+                    in_range += 1;
+                }
+                (Err(at_orders), Err(full)) => {
+                    assert_eq!(at_orders.to_string(), full.to_string(), "round {round}");
+                    out_of_range += 1;
+                }
+                _ => panic!("round {round}: {at_orders:?}, {full:?} at full length"),
+            }
+        }
+
+        assert!(
+            in_range > 100 && out_of_range > 10,
+            "{in_range} {out_of_range}"
+        );
+    }
 
     #[test]
     fn shifted_noise_keeps_the_bits_above_a_byte() {
