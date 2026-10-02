@@ -21,6 +21,11 @@ perf = []
 # Evolution frame protection checking, with ExtraData::verify_evo_protection
 evo-protection = ["dep:hmac", "dep:sha2"]
 
+# `--cfg truehd_force_scalar` keeps any processor off the side-by-side kernels
+# (see `process/decode.rs`).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(truehd_force_scalar)'] }
+
 [dependencies]
 anyhow = "1.0.104"
 oamd = "0.1.3"
