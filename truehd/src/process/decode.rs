@@ -963,7 +963,7 @@ impl MatrixTerms {
 fn apply_matrix<const N: usize>(
     terms: &MatrixTerms,
     rows: &mut [[i32; 16]],
-    bypassed_lsb: &[[i32; 16]],
+    bypassed_lsb: &[[u8; 16]],
     pmi: usize,
     dest: usize,
     mask: i32,
@@ -986,7 +986,7 @@ fn apply_matrix<const N: usize>(
 
         acc += extra(blki, acc_delta);
 
-        row[dest] = (((acc >> 18) as i32) & mask) + bypassed_lsb[pmi];
+        row[dest] = (((acc >> 18) as i32) & mask) + bypassed_lsb[pmi] as i32;
     }
 }
 
