@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING**: `Block::bypassed_lsb` holds `u8` rows instead of `i32` ones, as the bits a matrix bypasses fit one. Index it as before
 - Decoding no longer interpolates a lossless matrix whose coefficients hold still over the access unit, as most of those of an object substream do. The output is unchanged
 - Parsing settles once per block which matrices of a substream with bypass counts bypass any bits, as it did for one with bypass flags. The output is unchanged
+- `Extractor` copies an access unit once into the `Frame` it returns, instead of into a 64 KiB vector first and from there into the frame
 
 ## [0.8.1] - 2026-12-03
 
