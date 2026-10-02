@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `Decoder::decode_presentation_into` decodes into a `DecodedAccessUnit` the caller keeps, which `Default` now gives, instead of building one for every access unit: it writes every field as `decode_presentation` returns it and reuses the vectors. A caller that decodes a whole stream holds one result for it
+- `Parser::parse_into` parses into an `AccessUnit` the caller keeps instead of building one for every frame, and reuses its blocks and their sample rows. A caller that holds one for the stream parses without allocating once the stream is under way
 
 ### Changed
 - **BREAKING**: `DecoderSubstreamState` no longer has the `bypassed_lsb`, `block_data` and `block_rows` fields, since the decoder now reads a block's samples from the `Block` itself. `Decoder::decode_presentation` builds its result directly instead of cloning it out of a boxed array of every presentation
