@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING**: `BsIoSliceReader` is now an alias of `SliceBitReader`, a reader over the slice itself, and its `get_n` and `get_s` take the `UnsignedBits` and `SignedBits` traits instead of `bitstream_io`'s. `BitstreamIoReader` is unchanged
 - Decoding applies each lossless matrix to a whole block at a time, with only the coefficients that are not zero. The output is unchanged
 - Parsing builds a block and its header where they live instead of copying them there. The output is unchanged
+- Parsing reads a block's samples through a word it carries from one sample to the next. The output is unchanged
 
 ## [0.8.1] - 2026-12-03
 
