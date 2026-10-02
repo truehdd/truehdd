@@ -58,7 +58,44 @@ impl Decoder {
         let substream_info_changed = std::mem::take(&mut self.state.substream_info_changed);
 
         match self.state.effective_presentations.iter().position(|&p| p) {
-            Some(i) => self.state.create_decoded_result(i, substream_info_changed),
+            Some(i) => Ok(self.state.create_decoded_result(i, substream_info_changed)),
+            None => Err(anyhow!("Failed to get presentation {presentation}")),
+        }
+    }
+
+    /// Decodes an access unit to PCM audio samples, into a result that is
+    /// already there.
+    ///
+    /// As [`decode_presentation`](Self::decode_presentation), which builds a new
+    /// [`DecodedAccessUnit`] for every access unit, with an allocation for its
+    /// samples and one for each of its other vectors. Here the samples of the
+    /// access unit are written over those `decoded` holds and its vectors are
+    /// reused, so one `DecodedAccessUnit`, which [`Default`] gives, serves a
+    /// whole stream.
+    ///
+    /// Every field of `decoded` is written, and `pcm_data` is left with the
+    /// rows of the access unit, as `decode_presentation` returns them, whatever
+    /// its length was.
+    pub fn decode_presentation_into(
+        &mut self,
+        access_unit: &AccessUnit,
+        presentation: usize,
+        decoded: &mut DecodedAccessUnit,
+    ) -> Result<()> {
+        let mut required_presentations = [false; MAX_PRESENTATIONS];
+        required_presentations[presentation] = true;
+
+        self.state
+            .decode_access_unit(access_unit, &required_presentations)?;
+
+        let substream_info_changed = std::mem::take(&mut self.state.substream_info_changed);
+
+        match self.state.effective_presentations.iter().position(|&p| p) {
+            Some(i) => {
+                self.state
+                    .fill_decoded_result(i, substream_info_changed, decoded);
+                Ok(())
+            }
             None => Err(anyhow!("Failed to get presentation {presentation}")),
         }
     }
@@ -168,6 +205,22 @@ pub struct DecodedAccessUnit {
     /// extended_substream_info changed, indicating that channel layout may have
     /// changed requiring new output files.
     pub substream_info_changed: bool,
+}
+
+impl Default for DecodedAccessUnit {
+    /// No samples of no channels, as a result to decode into.
+    fn default() -> Self {
+        Self {
+            sampling_frequency: 0,
+            sample_length: 0,
+            channel_count: 0,
+            pcm_data: vec![],
+            channel_labels: vec![],
+            oamd: vec![],
+            is_duplicate: false,
+            substream_info_changed: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -354,7 +407,7 @@ impl DecoderState {
 
         for (i, decoded) in result.iter_mut().enumerate() {
             if self.effective_presentations[i] {
-                *decoded = Some(self.create_decoded_result(i, self.substream_info_changed)?);
+                *decoded = Some(self.create_decoded_result(i, self.substream_info_changed));
             }
         }
 
@@ -863,33 +916,46 @@ impl DecoderState {
         Ok(())
     }
 
+    /// The result of the access unit for the substream `presentation_idx`, in a
+    /// new [`DecodedAccessUnit`].
     fn create_decoded_result(
         &self,
         presentation_idx: usize,
         substream_info_changed: bool,
-    ) -> Result<DecodedAccessUnit> {
-        let decoded = DecodedAccessUnit {
-            channel_labels: self.substream_state[presentation_idx]
-                .channel_labels
-                .clone(),
-            sampling_frequency: self.sampling_frequency,
-            sample_length: self
-                .samples_per_au
-                .saturating_sub(self.substream_state[presentation_idx].zero_samples),
-            channel_count: self.substream_state[presentation_idx].max_matrix_chan + 1,
-            pcm_data: self.substream_state[presentation_idx].output_buffer
-                [..self.samples_per_au.min(160)]
-                .to_vec(),
-            oamd: if presentation_idx == 3 && self.effective_presentations[3] {
-                self.oamd.iter().cloned().collect::<Vec<_>>()
-            } else {
-                vec![]
-            },
-            is_duplicate: self.has_duplicate_timing,
-            substream_info_changed,
-        };
+    ) -> DecodedAccessUnit {
+        let mut decoded = DecodedAccessUnit::default();
 
-        Ok(decoded)
+        self.fill_decoded_result(presentation_idx, substream_info_changed, &mut decoded);
+
+        decoded
+    }
+
+    /// [`create_decoded_result`](Self::create_decoded_result) over a result that
+    /// is already there: every field is written, and `pcm_data` is left with
+    /// exactly the rows of the access unit whatever length it had, its
+    /// allocation reused.
+    fn fill_decoded_result(
+        &self,
+        presentation_idx: usize,
+        substream_info_changed: bool,
+        decoded: &mut DecodedAccessUnit,
+    ) {
+        let ss_state = &self.substream_state[presentation_idx];
+
+        decoded.channel_labels.clone_from(&ss_state.channel_labels);
+        decoded.sampling_frequency = self.sampling_frequency;
+        decoded.sample_length = self.samples_per_au.saturating_sub(ss_state.zero_samples);
+        decoded.channel_count = ss_state.max_matrix_chan + 1;
+        decoded.pcm_data.clear();
+        decoded
+            .pcm_data
+            .extend_from_slice(&ss_state.output_buffer[..self.samples_per_au.min(160)]);
+        decoded.oamd.clear();
+        if presentation_idx == 3 && self.effective_presentations[3] {
+            decoded.oamd.extend(self.oamd.iter().cloned());
+        }
+        decoded.is_duplicate = self.has_duplicate_timing;
+        decoded.substream_info_changed = substream_info_changed;
     }
 }
 
