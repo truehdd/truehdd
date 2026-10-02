@@ -49,9 +49,9 @@ pub struct Block {
     pub restart_header: Option<RestartHeader>,
     pub block_header: Option<BlockHeader>,
     pub block_data_bits: Option<u16>,
-    /// One row per sample of the block (`block_size` rows).
-    pub bypassed_lsb: Vec<[i32; 16]>,
-    /// One row per sample of the block (`block_size` rows).
+    /// The bits each primitive matrix bypasses, one row per sample of the block.
+    pub bypassed_lsb: Vec<[u8; 16]>,
+    /// The residual of each channel, one row per sample of the block.
     pub block_data: Vec<[i32; 16]>,
     pub block_header_crc: u8,
 }
@@ -497,12 +497,12 @@ impl Block {
                     } else if lsb_bypass_bit_count <= 8
                         && let Some(bits) = window.take(lsb_bypass_bit_count)
                     {
-                        bits as i32
+                        bits as u8
                     } else {
                         reader.resume(&window);
                         let bits = reader.get_n::<u8>(lsb_bypass_bit_count)?;
                         window = reader.window();
-                        bits as i32
+                        bits
                     };
                     bypassed_lsb_bits += lsb_bypass_bit_count as u64;
                 }
@@ -510,12 +510,12 @@ impl Block {
                 // All of them out of one look at the stream.
                 if let Some(bits) = window.take(bypassing.len() as u32) {
                     for (read, &pmi) in bypassing.iter().enumerate() {
-                        bypassed_lsb_row[pmi] = ((bits >> (bypassing.len() - 1 - read)) & 1) as i32;
+                        bypassed_lsb_row[pmi] = ((bits >> (bypassing.len() - 1 - read)) & 1) as u8;
                     }
                 } else {
                     reader.resume(&window);
                     for &pmi in bypassing {
-                        bypassed_lsb_row[pmi] = reader.get_n::<u8>(1)? as i32;
+                        bypassed_lsb_row[pmi] = reader.get_n::<u8>(1)?;
                     }
                     window = reader.window();
                 }

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Decoding applies each lossless matrix to a whole block at a time, with only the coefficients that are not zero. The output is unchanged
 - Parsing builds a block and its header where they live instead of copying them there. The output is unchanged
 - Parsing reads a block's samples through a word it carries from one sample to the next. The output is unchanged
+- **BREAKING**: `Block::bypassed_lsb` holds `u8` rows instead of `i32` ones, as the bits a matrix bypasses fit one. Index it as before
 
 ## [0.8.1] - 2026-12-03
 
