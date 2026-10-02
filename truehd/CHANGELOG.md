@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Parsing builds a block and its header where they live instead of copying them there. The output is unchanged
 - Parsing reads a block's samples through a word it carries from one sample to the next. The output is unchanged
 - **BREAKING**: `Block::bypassed_lsb` holds `u8` rows instead of `i32` ones, as the bits a matrix bypasses fit one. Index it as before
+- Decoding no longer interpolates a lossless matrix whose coefficients hold still over the access unit, as most of those of an object substream do. The output is unchanged
 
 ## [0.8.1] - 2026-12-03
 
