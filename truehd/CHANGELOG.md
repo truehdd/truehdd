@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Decoding runs the prediction filters of a channel at the orders they have instead of at twelve coefficients each. The output is unchanged
 - **BREAKING**: `DecoderState` has a private field, for the working states of the prediction filters, and can no longer be built from its fields. On x86-64 processors with AVX2 the filters of four channels run side by side
 - On x86-64 processors with AVX2, a lossless matrix of five coefficients or more is applied eight channels to a multiplication. The output is unchanged
+- On x86-64 processors with AVX-512, the prediction filters of eight channels run side by side, with a shorter wait from one sample to the next. The crate now requires Rust 1.89
 
 ## [0.8.1] - 2026-12-03
 
