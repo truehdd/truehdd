@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DecodeError::UnreadableObjectAudioMetadata` and `ExtraDataError::EvoFrameOverrun`
 
 ### Changed
+- **BREAKING**: `Block::bypassed_lsb`, `Block::block_data` and `DecodedAccessUnit::pcm_data` are `Vec<[i32; 16]>` with one row per sample instead of 160-row arrays. Indexing by sample and channel works as before; code that names the array type or reads rows past the block or access unit has to change. Decoding an Atmos stream takes about 20% less time, most of it formerly spent copying unused rows (#42, by @superuser404notfound)
 - `Crc8::update` advances eight bytes per step instead of one, with the same result. The substream check runs over every byte of the stream, and decoding takes 1 to 5% less time
 - **BREAKING**: `structs::oamd` re-exports the [`oamd`](https://crates.io/crates/oamd) crate, which now owns these structures. Every type and function keeps the path it had, but `TEST_DATA` is `EXAMPLE_DATA` there and the other test payloads are no longer public
 - Updated the `oamd` floor to 0.1.2. It rejects malformed metadata it used to panic on or misread, and corrects the depth factor of a screen-anchored object, the gain of an object coded to repeat the previous object's, and the reserved divergence mode 3
