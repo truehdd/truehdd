@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **BREAKING**: `DecodedAccessUnit::gap_before` gives the samples the stream's timeline is missing ahead of an access unit whose restart header dates it a short way (at most 75 ms) past the end of the previous one, as a remux leaves where it dropped an access unit at a seamless branch. A player that writes that much silence stays on the stream's timeline. It is 0 where the stream starts over, at the first access unit or one with `has_invalid_branch` or `substream_info_changed`. `DecoderState::gap_before` holds it while the access unit decodes. A `DecodedAccessUnit` built from its fields needs the new field
+
 ## [0.8.1] - 2026-12-03
 
 ### Changed

@@ -133,10 +133,26 @@ pub struct DecodedAccessUnit {
     ///
     /// This is `true` when its restart header states the output timing of the
     /// access unit before it, as the first access unit after a seamless branch
-    /// does when the stream before the branch runs one access unit past it. The
-    /// samples are a second rendering of time already decoded, alike but seldom
-    /// bit for bit. Downstream applications should discard this frame.
+    /// does when the stream before the branch runs one access unit past it, as on
+    /// Blu-ray titles that branch between clips: the last access unit of one clip
+    /// and the first of the next cover the same 40 samples. The samples are a
+    /// second rendering of time already decoded, alike but seldom bit for bit. A
+    /// player that keeps both plays them twice and falls one access unit behind
+    /// the stream's own timeline at every such splice. Downstream applications
+    /// should discard the samples; its metadata belongs to that time and should
+    /// be kept.
     pub is_duplicate: bool,
+
+    /// Samples the stream's timeline is missing ahead of this access unit.
+    ///
+    /// Non-zero when its restart header states an output time a short way past
+    /// the end of the previous access unit: at most 75 ms, beyond which the jump
+    /// reads as another timeline rather than missing time. It is what a remux
+    /// leaves where it dropped an access unit at a seamless branch that was not
+    /// an overlap. A player that writes this many samples of silence ahead of
+    /// the access unit stays on the stream's timeline; one that does not runs
+    /// that much early from here on.
+    pub gap_before: usize,
 
     /// Indicates whether this access unit triggered a substream info change.
     ///
@@ -261,6 +277,10 @@ pub struct DecoderState {
     pub has_valid_branch: bool,
     pub has_invalid_branch: bool,
     pub has_duplicate_timing: bool,
+    /// Samples between the end of the previous access unit and the output time the
+    /// restart header of this one states, when that is a short step forward. See
+    /// [`DecodedAccessUnit::gap_before`].
+    pub gap_before: usize,
 
     pub sampling_frequency: u32,
     pub samples_per_au: usize,
@@ -295,6 +315,7 @@ impl Default for DecoderState {
             has_valid_branch: false,
             has_invalid_branch: false,
             has_duplicate_timing: false,
+            gap_before: 0,
             sampling_frequency: 0,
             samples_per_au: 0,
             presentation_map: None,
@@ -353,6 +374,7 @@ impl DecoderState {
         }
 
         self.has_duplicate_timing = false;
+        self.gap_before = 0;
         self.oamd.clear();
 
         // Only the object presentation is described by this metadata, and its audio does
@@ -819,6 +841,7 @@ impl DecoderState {
                 vec![]
             },
             is_duplicate: self.has_duplicate_timing,
+            gap_before: self.gap_before,
             substream_info_changed: self.substream_info_changed,
         };
 
