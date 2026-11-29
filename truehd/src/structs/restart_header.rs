@@ -659,11 +659,19 @@ impl RestartHeader {
             }
         }
 
+        // A restart header that opens an access unit at the output time of the one before
+        // it marks a second rendering of that time.
+        let substream = state.substream_state()?;
         if valid
             && !state.has_duplicate_timing
-            && state.substream_state()?.output_timing == self.output_timing
+            && substream.decoded_sample_len == 0
+            && substream.output_timing == self.output_timing
         {
             state.has_duplicate_timing = true;
+            log::info!(
+                "AU {}: restates the output time of the access unit before it, should be discarded",
+                state.counter
+            );
         }
 
         state.reset_decoder_substream_state();

@@ -214,37 +214,36 @@ fn set_bits(data: &mut [u8], bit: usize, n: usize, value: u32) {
     }
 }
 
-/// Restates `max_bits` in the first access unit's restart header, leaving a stream that
-/// is valid in every other respect: the restart header CRC and the segment's parity and
-/// CRC-8 are recomputed, and the decoded samples are untouched, so only a check that
-/// compares the outputs against the declaration can notice.
-fn understate_max_bits(data: &[u8], max_bits: u32) -> Vec<u8> {
-    // The restart header of substream 0's segment, which the stream places at bit 274:
-    // a 32-bit access unit header, a major sync info, one directory entry, then the
-    // block_header_exists and restart_header_exists flags. Its length follows from
-    // max_matrix_chan, 1 here: 113 bits plus six per matrix channel.
-    const RESTART_START: usize = 274;
+/// Rewrites fields of the restart header of the major sync access unit at byte `au`, each
+/// given as its bit offset in the header, its width and its value. The stream stays valid
+/// in every other respect: the restart header CRC and the segment's parity and CRC-8 are
+/// recomputed, and the decoded samples are untouched.
+fn rewrite_restart_header(data: &[u8], au: usize, fields: &[(usize, usize, u32)]) -> Vec<u8> {
+    // The restart header of substream 0's segment, which the stream places 274 bits into
+    // the access unit: a 32-bit access unit header, a major sync info, one directory
+    // entry, then the block_header_exists and restart_header_exists flags. Its length
+    // follows from max_matrix_chan, 1 here: 113 bits plus six per matrix channel.
     const RESTART_LEN: usize = 125;
-    // max_shift, max_lsbs and then the two copies of max_bits, 78 bits in.
-    const MAX_BITS: usize = RESTART_START + 78;
+    let restart_start = au * 8 + 274;
 
     let mut d = data.to_vec();
 
-    set_bits(&mut d, MAX_BITS, 5, max_bits);
-    set_bits(&mut d, MAX_BITS + 5, 5, max_bits);
+    for &(offset, width, value) in fields {
+        set_bits(&mut d, restart_start + offset, width, value);
+    }
 
     let crc = BsIoSliceReader::from_slice(&d.clone())
         .crc8_check(
             &Crc8::new(&CRC_RESTART_BLOCK_HEADER_ALG),
-            RESTART_START as u64,
+            restart_start as u64,
             RESTART_LEN as u64,
         )
         .unwrap();
-    set_bits(&mut d, RESTART_START + RESTART_LEN, 8, crc as u32);
+    set_bits(&mut d, restart_start + RESTART_LEN, 8, crc as u32);
 
     // The segment starts two bits before its restart header, on a byte boundary, and its
     // directory entry is the word before that.
-    let seg_start = (RESTART_START - 2) / 8;
+    let seg_start = (restart_start - 2) / 8;
     let entry = (d[seg_start - 2] as usize) << 8 | d[seg_start - 1] as usize;
     assert!((entry >> 13) & 1 != 0, "fixture must carry parity + CRC");
     let data_end = seg_start + (entry & 0xFFF) * 2 - 2;
@@ -266,6 +265,60 @@ fn understate_max_bits(data: &[u8], max_bits: u32) -> Vec<u8> {
     d[data_end + 1] = segment_crc;
 
     d
+}
+
+/// Restates `max_bits` in the first access unit's restart header, so only a check that
+/// compares the outputs against the declaration can notice.
+fn understate_max_bits(data: &[u8], max_bits: u32) -> Vec<u8> {
+    // max_shift, max_lsbs and then the two copies of max_bits, 78 bits in.
+    rewrite_restart_header(data, 0, &[(78, 5, max_bits), (83, 5, max_bits)])
+}
+
+/// Where one stream takes over from another that ran an access unit past the splice, its
+/// first access unit is dated at the output time of the one before it. It renders that
+/// time a second time, from another encode, so the samples need not match.
+#[test]
+fn an_access_unit_restating_the_previous_output_time_is_a_duplicate() {
+    let mut extractor = Extractor::default();
+    extractor.push_bytes(FBA_2CH_SLICE);
+    let frames: Vec<_> = extractor.map_while(Result::ok).collect();
+    let second = (1..frames.len())
+        .find(|&index| frames[index].is_major_sync())
+        .unwrap();
+
+    let decode = |data: &[u8]| {
+        let mut extractor = Extractor::default();
+        extractor.push_bytes(data);
+        let mut parser = Parser::default();
+        let mut decoder = Decoder::default();
+        let mut output_timing = 0;
+        let decoded: Vec<_> = extractor
+            .map_while(Result::ok)
+            .map(|frame| {
+                let access_unit = parser.parse(&frame).unwrap();
+                if let Some(header) = &access_unit.substream_segment[0].block[0].restart_header {
+                    output_timing = header.output_timing;
+                }
+                decoder.decode_presentation(&access_unit, 0).unwrap()
+            })
+            .collect();
+        (decoded, output_timing)
+    };
+
+    // The second major sync is the last, so its output time is the one read last.
+    let (_, output_timing) = decode(FBA_2CH_SLICE);
+    let restated = rewrite_restart_header(
+        FBA_2CH_SLICE,
+        frames[second].offset as usize,
+        &[(14, 16, u32::from(output_timing) - 40)],
+    );
+
+    let (decoded, _) = decode(&restated);
+    let duplicates: Vec<_> = (0..decoded.len())
+        .filter(|&index| decoded[index].is_duplicate)
+        .collect();
+    assert_eq!(duplicates, [second]);
+    assert_ne!(decoded[second].pcm_data, decoded[second - 1].pcm_data);
 }
 
 /// A restart header states how many bits the substream's outputs use, sign apart. One

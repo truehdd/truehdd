@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `decode` wrote the CAF file of such a segment without a channel layout when the channel assignment changed under the same `substream_info`. Comes from truehd
 - `decode` starts the new segment at the next access unit decoded when the first one of a changed stream fails to decode. It used to carry on in the old file
 - A segment's files share one base name, numbered by the access unit where the segment starts in the stream, and the DAMF header names them. A segment that turns to Atmos after a restart used to be written under three names (#48)
+- `decode` wrote the same 40 samples twice where the stream after a seamless branch opens at the output time of the access unit before it, with a step at the join. It only left the second one out when both decoded alike, which they seldom do on an Atmos title. Comes from truehd (found by @harletty)
 - `decode` and `verify` no longer report a FIFO underrun on every access unit after a change of presentation layout. Comes from truehd
 - `decode` and `verify` no longer report a seamless branch at every major sync after the first branch of a stream that had already restarted. Comes from truehd
 - `decode` and `verify` no longer report a fixed-rate mismatch on every access unit after a stream restart. Comes from truehd

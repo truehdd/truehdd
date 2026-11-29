@@ -6,7 +6,7 @@ use crate::structs::oamd::ObjectAudioMetadataPayload;
 use crate::utils::dither::dither_31eb;
 use crate::utils::errors::DecodeError;
 use anyhow::{Result, anyhow, bail};
-use log::{info, trace};
+use log::info;
 use std::collections::VecDeque;
 
 /// Decodes access units to PCM audio samples.
@@ -129,11 +129,13 @@ pub struct DecodedAccessUnit {
     /// Contains spatial audio metadata when present in the stream.
     pub oamd: Vec<ObjectAudioMetadataPayload>,
 
-    /// Indicates whether this access unit is a duplicate of the previous one.
+    /// Indicates whether this access unit covers the time of the previous one.
     ///
-    /// This is `true` when both the output timing and the decoded audio sample
-    /// checksum match the previous access unit.
-    /// Downstream applications may safely discard this frame.
+    /// This is `true` when its restart header states the output timing of the
+    /// access unit before it, as the first access unit after a seamless branch
+    /// does when the stream before the branch runs one access unit past it. The
+    /// samples are a second rendering of time already decoded, alike but seldom
+    /// bit for bit. Downstream applications should discard this frame.
     pub is_duplicate: bool,
 
     /// Indicates whether this access unit triggered a substream info change.
@@ -158,8 +160,6 @@ pub struct DecoderSubstreamState {
     pub max_matrix_chan: usize,
     pub dither_shift: u32,
     pub dither_seed: u32,
-    pub lossless_check_i32: i32,
-    pub lossless_check_i32_prev_au: i32,
     pub lossless_check_i32_accum: i32,
     pub ch_assign: [usize; 16],
 
@@ -207,8 +207,6 @@ impl Default for DecoderSubstreamState {
             max_matrix_chan: 0,
             dither_shift: 0,
             dither_seed: 0,
-            lossless_check_i32: 0,
-            lossless_check_i32_prev_au: 0,
             lossless_check_i32_accum: 0,
             ch_assign: [0; 16],
 
@@ -263,7 +261,6 @@ pub struct DecoderState {
     pub has_valid_branch: bool,
     pub has_invalid_branch: bool,
     pub has_duplicate_timing: bool,
-    pub has_duplicate_sample: bool,
 
     pub sampling_frequency: u32,
     pub samples_per_au: usize,
@@ -298,7 +295,6 @@ impl Default for DecoderState {
             has_valid_branch: false,
             has_invalid_branch: false,
             has_duplicate_timing: false,
-            has_duplicate_sample: false,
             sampling_frequency: 0,
             samples_per_au: 0,
             presentation_map: None,
@@ -357,7 +353,6 @@ impl DecoderState {
         }
 
         self.has_duplicate_timing = false;
-        self.has_duplicate_sample = false;
         self.oamd.clear();
 
         // Only the object presentation is described by this metadata, and its audio does
@@ -474,7 +469,6 @@ impl DecoderState {
     pub fn reset_decoder_substream_state(&mut self) {
         let ss_state = &mut self.substream_state[self.substream_index];
         *ss_state = DecoderSubstreamState {
-            lossless_check_i32_prev_au: ss_state.lossless_check_i32_prev_au,
             // The labels are only assigned when decoding starts or the layout
             // changes; a restart header must not erase them.
             channel_labels: std::mem::take(&mut ss_state.channel_labels),
@@ -744,7 +738,6 @@ impl DecoderState {
                 let output_buffer = &mut ss_state.output_buffer[*decoded_sample_len..];
 
                 if *decoded_sample_len == 0 {
-                    ss_state.lossless_check_i32 = 0;
                     ss_state.output_bits = 0;
                 }
 
@@ -776,29 +769,7 @@ impl DecoderState {
                 }
 
                 ss_state.output_bits |= output_bits;
-                ss_state.lossless_check_i32 ^= lossless_check_data;
                 ss_state.lossless_check_i32_accum ^= lossless_check_data;
-
-                if *decoded_sample_len + block_size == samples_per_au {
-                    trace!(
-                        "AU {}: lossless_check_i32: {:08X}, lossless_check_i32_prev_au {:08X}",
-                        self.counter,
-                        ss_state.lossless_check_i32,
-                        ss_state.lossless_check_i32_prev_au
-                    );
-
-                    if self.has_duplicate_timing
-                        && ss_state.lossless_check_i32 == ss_state.lossless_check_i32_prev_au
-                    {
-                        self.has_duplicate_sample = true;
-                        info!(
-                            "AU {}: duplicate samples at branch, should be discarded",
-                            self.counter
-                        );
-                    }
-
-                    ss_state.lossless_check_i32_prev_au = ss_state.lossless_check_i32;
-                }
             }
         }
 
@@ -847,7 +818,7 @@ impl DecoderState {
             } else {
                 vec![]
             },
-            is_duplicate: self.has_duplicate_timing && self.has_duplicate_sample,
+            is_duplicate: self.has_duplicate_timing,
             substream_info_changed: self.substream_info_changed,
         };
 
