@@ -262,6 +262,14 @@ Evolution 帧携带保护字，内容为对访问单元及该帧本身计算的�
 
 `channels` 在通道数未知前为 `null`。`skippedFrames` 表示提取器无法使用并重新同步跳过的帧数。`concealedFrames` 表示因无法解析或解码而改以静音写出的帧数，这些帧也计入 `frames`。`branches` 表示符合解码器缓冲模型的无缝分支点数量，`invalidBranches` 表示不符合的数量；后者属于一致性问题，不会改变解码得到的采样。日志始终输出到标准错误，因此标准输出只包含该对象。如需机器可读的日志，请使用 `--log-format json`。
 
+与 `--log-format json` 同时使用时，`--progress` 不再绘制进度条，而是大约每秒两次向日志写入一条记录，无论是否在终端，也无论日志级别：
+
+```json
+{"ts":"2026-11-30T05:12:01Z","lvl":"INFO","msg":"Decoded 26240 frames (00:00:21.867)","event":"progress","frames":26240,"samples":1049600,"sampleRate":48000,"time":21.867,"totalFrames":605459}
+```
+
+`time` 是到目前为止已解码的流的秒数，`samples` 是相应的采样数。`sampleRate` 是最近一个访问单元的采样率，因此采样率中途变化时应以 `time` 为准。未预先统计帧数时，即管道输入或指定 `--no-estimate-progress` 时，`totalFrames` 为 `null`。
+
 退出码指明失败发生在哪一阶段：
 
 | 退出码 | 含义 |

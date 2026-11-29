@@ -55,18 +55,31 @@ fn run() -> Result<()> {
         LogFormat::Json => {
             env_builder.format(|buf, record| {
                 use std::io::Write;
+                let mut members = json::Members::default();
+                record
+                    .key_values()
+                    .visit(&mut members)
+                    .map_err(std::io::Error::other)?;
                 writeln!(
                     buf,
-                    "{{\"ts\":{},\"lvl\":{},\"msg\":{}}}",
+                    "{{\"ts\":{},\"lvl\":{},\"msg\":{}{}}}",
                     json::escape(&buf.timestamp().to_string()),
                     json::escape(record.level().as_str()),
-                    json::escape(&record.args().to_string())
+                    json::escape(&record.args().to_string()),
+                    members.0
                 )
             });
         }
     }
 
-    let pb = if cli.progress {
+    // A JSON log carries progress as records of its own, whatever level it is read
+    // at, and a bar drawn over it would only break its lines.
+    let progress_records = cli.progress && matches!(cli.log_format, LogFormat::Json);
+    if progress_records {
+        env_builder.filter(Some(cli::decode::PROGRESS_TARGET), log::LevelFilter::Info);
+    }
+
+    let pb = if cli.progress && !progress_records {
         let logger = env_builder.build();
         LogWrapper::new(multi.clone(), logger).try_init()?;
         Some(&multi)

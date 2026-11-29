@@ -5,7 +5,67 @@ use indicatif::{MultiProgress, ProgressBar, style::ProgressStyle};
 use log::info;
 use std::io::{Seek, SeekFrom};
 use std::path::Path;
+use std::time::{Duration, Instant};
 use truehd::process::extract::Extractor;
+
+/// The log target of progress records, which are written whatever the log level.
+pub const PROGRESS_TARGET: &str = "truehdd::progress";
+
+/// How far a decode has got. `samples` are counted at the rate each was decoded at,
+/// and `sample_rate` is the latest.
+pub(crate) struct Progress {
+    pub frames: u64,
+    pub samples: u64,
+    pub sample_rate: u32,
+    pub time: f64,
+}
+
+/// Decode progress as records in the JSON log, for a caller that cannot read a bar.
+pub(crate) struct ProgressRecords {
+    total_frames: Option<u64>,
+    last: Instant,
+}
+
+impl ProgressRecords {
+    const INTERVAL: Duration = Duration::from_millis(500);
+
+    pub(crate) fn new(total_frames: Option<u64>) -> Self {
+        Self {
+            total_frames,
+            last: Instant::now(),
+        }
+    }
+
+    /// Reports once the interval has passed.
+    pub(crate) fn update(&mut self, progress: Progress) {
+        // The clock is read once in 64 access units, a twentieth of a second of audio.
+        if progress.frames.is_multiple_of(64) && self.last.elapsed() >= Self::INTERVAL {
+            self.report(progress);
+        }
+    }
+
+    pub(crate) fn report(&mut self, progress: Progress) {
+        self.last = Instant::now();
+        let Progress {
+            frames,
+            samples,
+            sample_rate,
+            time,
+        } = progress;
+        let time = (time * 1000.0).round() / 1000.0;
+        info!(
+            target: PROGRESS_TARGET,
+            event = "progress",
+            frames,
+            samples,
+            "sampleRate" = sample_rate,
+            time,
+            "totalFrames" = self.total_frames;
+            "Decoded {frames} frames ({})",
+            time_str(time)
+        );
+    }
+}
 
 pub fn finalize_progress_bar(
     pb: &Option<ProgressBar>,

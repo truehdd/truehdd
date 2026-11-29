@@ -9,10 +9,10 @@ use anyhow::Result;
 use indicatif::MultiProgress;
 use log::{Level, info};
 use pipeline::{PipelineError, run_threaded_pipeline};
-use progress::finalize_progress_bar;
-use progress::{create_progress_bar, estimate_total_frames};
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+pub use progress::PROGRESS_TARGET;
+use progress::{
+    ProgressRecords, create_progress_bar, estimate_total_frames, finalize_progress_bar,
+};
 
 pub fn cmd_decode(args: &DecodeArgs, cli: &Cli, multi: Option<&MultiProgress>) -> Result<()> {
     info!(
@@ -27,11 +27,11 @@ pub fn cmd_decode(args: &DecodeArgs, cli: &Cli, multi: Option<&MultiProgress>) -
     }
 
     // The estimate reads the whole input ahead of the decode, which only a regular file
-    // survives, and only a progress bar has a use for it.
+    // survives, and only progress has a use for it.
     let multi = multi.filter(|_| cli.progress);
     let is_stdin = args.input.as_os_str() == "-";
     let total_frames =
-        if multi.is_some() && !args.no_estimate_progress && !is_stdin && args.input.is_file() {
+        if cli.progress && !args.no_estimate_progress && !is_stdin && args.input.is_file() {
             Some(
                 estimate_total_frames(&args.input).map_err(|source| ExitError {
                     code: crate::exit::INPUT,
@@ -53,11 +53,10 @@ pub fn cmd_decode(args: &DecodeArgs, cli: &Cli, multi: Option<&MultiProgress>) -
     };
     let strict_mode = cli.strict;
 
-    // Shared progress counter for thread-safe updates
-    let progress_counter = Arc::new(AtomicU64::new(0));
+    // Without a bar to draw, progress was asked for in the JSON log.
+    let records = (cli.progress && pb.is_none()).then(|| ProgressRecords::new(total_frames));
 
-    let result =
-        run_threaded_pipeline(args, fail_level, strict_mode, pb.as_ref(), progress_counter);
+    let result = run_threaded_pipeline(args, fail_level, strict_mode, pb.as_ref(), records);
 
     match result {
         Ok(summary) => {

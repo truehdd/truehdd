@@ -1,4 +1,5 @@
 use super::handler::{DecodeHandler, SegmentSummary};
+use super::progress::{Progress, ProgressRecords};
 use crate::cli::command::{AudioFormat, DecodeArgs, FrameRate, WarpMode};
 use crate::cli::evo::{EvoKey, EvoVerifier, hex};
 use crate::input::InputReader;
@@ -110,7 +111,7 @@ pub fn run_threaded_pipeline(
     fail_level: Level,
     strict_mode: bool,
     pb: Option<&ProgressBar>,
-    progress_counter: Arc<AtomicU64>,
+    records: Option<ProgressRecords>,
 ) -> Result<DecodeSummary, PipelineError> {
     // Payloads are boxed, so capacity is a plain backpressure knob.
     let (tx_extract, rx_extract) = bounded::<ExtractMsg>(32);
@@ -175,7 +176,7 @@ pub fn run_threaded_pipeline(
             )
         });
 
-        match run_writer_main(rx_decode, &mut outputs, pb, progress_counter) {
+        match run_writer_main(rx_decode, &mut outputs, pb, records) {
             Ok(()) if outputs.summary().decoded_frames == 0 => Err(PipelineError::Parse(anyhow!(
                 "no access unit in the stream could be decoded"
             ))),
@@ -657,22 +658,22 @@ fn run_writer_main(
     rx: Receiver<DecodeMsg>,
     outputs: &mut PresentationOutputs,
     pb: Option<&ProgressBar>,
-    progress_counter: Arc<AtomicU64>,
+    mut records: Option<ProgressRecords>,
 ) -> Result<(), PipelineError> {
     let mut stream_au = 0;
     let mut stream_time = 0.0;
+    let mut stream_samples = 0;
+    let mut sample_rate = 0;
 
     for msg in rx {
         match msg {
             DecodeMsg::Decoded(mut slots) => {
                 // Every presentation of an access unit lasts the same time.
-                let duration = slots
+                let length = slots
                     .iter()
                     .flatten()
                     .find(|decoded| !decoded.is_duplicate)
-                    .map_or(0.0, |decoded| {
-                        decoded.sample_length as f64 / decoded.sampling_frequency as f64
-                    });
+                    .map(|decoded| (decoded.sample_length as u64, decoded.sampling_frequency));
 
                 for slot in 0..MAX_PRESENTATIONS {
                     let Some(decoded) = slots[slot].take() else {
@@ -687,10 +688,21 @@ fn run_writer_main(
                 }
 
                 stream_au += 1;
-                stream_time += duration;
-                let count = progress_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some((samples, rate)) = length {
+                    stream_time += samples as f64 / rate as f64;
+                    stream_samples += samples;
+                    sample_rate = rate;
+                }
                 if let Some(pb) = pb {
-                    pb.set_position(count);
+                    pb.set_position(stream_au);
+                }
+                if let Some(records) = &mut records {
+                    records.update(Progress {
+                        frames: stream_au,
+                        samples: stream_samples,
+                        sample_rate,
+                        time: stream_time,
+                    });
                 }
             }
             DecodeMsg::Fatal(e) => {
@@ -702,7 +714,19 @@ fn run_writer_main(
 
     outputs
         .finalize_all()
-        .map_err(|e| PipelineError::Write(e.context("finalizing output files")))
+        .map_err(|e| PipelineError::Write(e.context("finalizing output files")))?;
+
+    if let Some(records) = &mut records
+        && stream_au > 0
+    {
+        records.report(Progress {
+            frames: stream_au,
+            samples: stream_samples,
+            sample_rate,
+            time: stream_time,
+        });
+    }
+    Ok(())
 }
 
 fn process_frame(
@@ -906,13 +930,7 @@ mod tests {
         };
         args.format = format;
 
-        let result = run_threaded_pipeline(
-            &args,
-            Level::Error,
-            strict,
-            None,
-            Arc::new(AtomicU64::new(0)),
-        );
+        let result = run_threaded_pipeline(&args, Level::Error, strict, None, None);
 
         (dir, result)
     }

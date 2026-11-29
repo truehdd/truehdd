@@ -263,6 +263,14 @@ A stream that changes its layout is written as one set of files for each segment
 
 `channels` is `null` until the channel count is known. `skippedFrames` counts frames the extractor could not use and resynchronised past. `concealedFrames` counts frames that could not be parsed or decoded and were written as silence instead; `frames` includes them. `branches` counts seamless branch points that satisfy the decoder buffer model and `invalidBranches` those that do not; the latter is a conformance finding and does not change the decoded samples. Logs stay on stderr, so stdout carries only this object. Use `--log-format json` for machine-readable logs as well.
 
+With `--log-format json`, `--progress` writes a record to the log about twice a second in place of the bar, on a terminal or not, and whatever the log level:
+
+```json
+{"ts":"2026-11-30T05:12:01Z","lvl":"INFO","msg":"Decoded 26240 frames (00:00:21.867)","event":"progress","frames":26240,"samples":1049600,"sampleRate":48000,"time":21.867,"totalFrames":605459}
+```
+
+`time` is the seconds of the stream decoded so far and `samples` their count in samples. `sampleRate` is the rate of the latest access unit, so across a change of rate `time` is the one to rely on. `totalFrames` is `null` when the frames were not counted first: for piped input, or with `--no-estimate-progress`.
+
 The exit code identifies which stage failed:
 
 | Code | Meaning |
