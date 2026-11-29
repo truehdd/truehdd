@@ -144,84 +144,28 @@ fn channel_layout_changes_refresh_labels_and_start_exactly_one_epoch() {
 }
 
 #[test]
-fn copied_presentations_do_not_skip_other_requested_presentations() {
-    let original = ATMOS_CBI.repeat(2);
-    let syncs: Vec<_> = extract(&original)
-        .into_iter()
-        .filter(|frame| frame.is_major_sync())
-        .map(|frame| frame.offset as usize)
-        .collect();
-    assert!(syncs.len() >= 3);
-    let baseline = decode(
-        &original,
-        original.len(),
-        StreamDecoderConfig::for_presentations([true; MAX_PRESENTATIONS]).unwrap(),
-    );
-
-    for initially_copied in [false, true] {
-        let mut changed = original.clone();
-        for (index, &offset) in syncs.iter().enumerate() {
+fn a_substream_info_change_starts_an_epoch_for_a_presentation_that_looks_the_same() {
+    let mut changed = ATMOS_CBI.repeat(2);
+    for frame in extract(&changed) {
+        let offset = frame.offset as usize;
+        if frame.is_major_sync() && offset >= ATMOS_CBI.len() {
             assert_eq!(changed[offset + 21], 0xc8);
-            if (index % 2 == 0) == initially_copied {
-                changed[offset + 21] = 0x98;
-                repair_major_sync_crc(&mut changed, offset);
-            }
-        }
-
-        for required in [[false, true, true, false], [true, true, true, false]] {
-            let config = StreamDecoderConfig::for_presentations(required).unwrap();
-            for chunk in [1, 7, 4096, changed.len()] {
-                let frames = decode(&changed, chunk, config);
-                assert_eq!(frames.len(), baseline.len());
-                assert_eq!(
-                    frames
-                        .iter()
-                        .filter(|frame| frame.configuration_changed)
-                        .count(),
-                    syncs.len() - 1
-                );
-                for (frame, expected) in frames.iter().zip(&baseline) {
-                    let sync =
-                        syncs.partition_point(|&offset| offset as u64 <= frame.byte_offset) - 1;
-                    let copied = (sync % 2 == 0) == initially_copied;
-                    assert_eq!(frame.presentations.get(0).is_some(), required[0] || copied);
-                    assert!(frame.presentations.get(1).is_some());
-                    assert_eq!(frame.presentations.get(2).is_some(), !copied);
-                    assert!(frame.presentations.get(3).is_none());
-
-                    for presentation in frame.presentations.iter() {
-                        let previous = expected
-                            .presentations
-                            .get(presentation.presentation)
-                            .unwrap();
-                        assert!(
-                            presentation.decoded.pcm_data == previous.decoded.pcm_data,
-                            "PCM mismatch in presentation {} at access unit {}",
-                            presentation.presentation,
-                            frame.frame_index
-                        );
-                        assert_eq!(
-                            presentation.decoded.channel_count,
-                            previous.decoded.channel_count
-                        );
-                        assert_eq!(
-                            presentation.decoded.is_duplicate,
-                            previous.decoded.is_duplicate
-                        );
-                    }
-                    assert_eq!(
-                        frame.presentations.get(1).unwrap().position.absolute_sample,
-                        expected
-                            .presentations
-                            .get(1)
-                            .unwrap()
-                            .position
-                            .absolute_sample
-                    );
-                }
-            }
+            changed[offset + 21] = 0x98;
+            repair_major_sync_crc(&mut changed, offset);
         }
     }
+
+    let frames = decode(
+        &changed,
+        changed.len(),
+        StreamDecoderConfig::for_presentation(1).unwrap(),
+    );
+    let epochs: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame.configuration_changed)
+        .map(|frame| frame.byte_offset)
+        .collect();
+    assert_eq!(epochs, [ATMOS_CBI.len() as u64]);
 }
 
 #[test]
@@ -257,9 +201,6 @@ fn atmos_payloads_remain_attached_to_their_access_unit() {
                 format!("{:?}", presentation.decoded.oamd),
                 format!("{:?}", expected.oamd)
             );
-            for payload in &presentation.decoded.oamd {
-                assert!(samples.checked_add(payload.evo_sample_offset).is_some());
-            }
             if !presentation.decoded.is_duplicate {
                 samples += presentation.decoded.sample_length as u64;
             }

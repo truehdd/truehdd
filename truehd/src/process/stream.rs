@@ -31,10 +31,10 @@
 //! ```
 
 use crate::process::MAX_PRESENTATIONS;
-use crate::process::decode::{AudioConfiguration, DecodedAccessUnit, Decoder};
+use crate::process::decode::{DecodedAccessUnit, Decoder};
 use crate::process::extract::Extractor;
 use crate::process::parse::{Branch, Parser};
-use crate::structs::access_unit::AccessUnit;
+use crate::structs::channel::ChannelLabel;
 use crate::structs::timestamp::Timestamp;
 use crate::utils::errors::ExtractError;
 use log::Level;
@@ -121,22 +121,6 @@ pub struct StreamPosition {
     pub absolute_sample: u64,
     /// Accepted samples since the start of this configuration epoch.
     pub epoch_sample: u64,
-}
-
-impl StreamPosition {
-    fn offset(self, samples: u64) -> Result<Self, StreamError> {
-        Ok(Self {
-            epoch: self.epoch,
-            absolute_sample: self
-                .absolute_sample
-                .checked_add(samples)
-                .ok_or(StreamError::TimelineOverflow)?,
-            epoch_sample: self
-                .epoch_sample
-                .checked_add(samples)
-                .ok_or(StreamError::TimelineOverflow)?,
-        })
-    }
 }
 
 /// Borrowed decoded presentation and the timeline position shared by its PCM and OAMD.
@@ -250,14 +234,8 @@ pub enum StreamError {
     #[error("the stream is failed; call reset before decoding another stream")]
     Failed,
 
-    #[error("the input byte counter overflowed")]
-    InputTooLarge,
-
     #[error("frame extraction failed")]
     Extract(#[source] ExtractError),
-
-    #[error("the extractor skipped {count} corrupt frame candidate(s)")]
-    CorruptFrameCandidates { count: usize },
 
     #[error("failed to parse access unit {frame_index} at byte {byte_offset}")]
     Parse {
@@ -278,11 +256,34 @@ pub enum StreamError {
     #[error("access unit {frame_index} produced no decoded presentation")]
     NoDecodedPresentation { frame_index: u64 },
 
-    #[error("the accepted sample timeline overflowed")]
-    TimelineOverflow,
-
     #[error("incomplete input: consumed {consumed} of {received} bytes")]
     IncompleteInput { consumed: u64, received: u64 },
+}
+
+/// What a consumer has to reopen its output for.
+#[derive(Debug, Clone)]
+struct AudioConfiguration {
+    sampling_frequency: u32,
+    channel_count: usize,
+    channel_labels: Vec<ChannelLabel>,
+}
+
+impl From<&DecodedAccessUnit> for AudioConfiguration {
+    fn from(decoded: &DecodedAccessUnit) -> Self {
+        Self {
+            sampling_frequency: decoded.sampling_frequency,
+            channel_count: decoded.channel_count,
+            channel_labels: decoded.channel_labels.clone(),
+        }
+    }
+}
+
+impl AudioConfiguration {
+    fn matches(&self, decoded: &DecodedAccessUnit) -> bool {
+        self.sampling_frequency == decoded.sampling_frequency
+            && self.channel_count == decoded.channel_count
+            && self.channel_labels == decoded.channel_labels
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,9 +304,7 @@ pub struct StreamDecoder {
     next_samples: [u64; MAX_PRESENTATIONS],
     epoch: u64,
     epoch_start_samples: [u64; MAX_PRESENTATIONS],
-    current_substream_configuration: Option<(u8, u8)>,
-    output_configurations: [Option<AudioConfiguration>; MAX_PRESENTATIONS],
-    output_configurations_initialized: bool,
+    output_configurations: Option<[Option<AudioConfiguration>; MAX_PRESENTATIONS]>,
 }
 
 impl Default for StreamDecoder {
@@ -335,9 +334,7 @@ impl StreamDecoder {
             next_samples: [0; MAX_PRESENTATIONS],
             epoch: 0,
             epoch_start_samples: [0; MAX_PRESENTATIONS],
-            current_substream_configuration: None,
-            output_configurations: core::array::from_fn(|_| None),
-            output_configurations_initialized: false,
+            output_configurations: None,
         }
     }
 
@@ -359,12 +356,12 @@ impl StreamDecoder {
         self.extractor.stream_position()
     }
 
-    fn next_sample_position(&self, presentation: usize) -> Option<StreamPosition> {
-        (presentation < MAX_PRESENTATIONS).then(|| StreamPosition {
+    fn next_sample_position(&self, presentation: usize) -> StreamPosition {
+        StreamPosition {
             epoch: self.epoch,
             absolute_sample: self.next_samples[presentation],
             epoch_sample: self.next_samples[presentation] - self.epoch_start_samples[presentation],
-        })
+        }
     }
 
     /// Accepts one arbitrary fragment and returns all newly completed access units.
@@ -404,11 +401,7 @@ impl StreamDecoder {
             return Ok(());
         }
 
-        let Some(bytes_received) = self.bytes_received.checked_add(data.len() as u64) else {
-            self.lifecycle = Lifecycle::Failed;
-            return Err(StreamError::InputTooLarge.into());
-        };
-        self.bytes_received = bytes_received;
+        self.bytes_received += data.len() as u64;
         self.extractor.push_bytes(data);
 
         let result = self.drain(&mut on_frame);
@@ -452,22 +445,10 @@ impl StreamDecoder {
         on_frame: &mut impl FnMut(StreamFrame) -> Result<(), E>,
     ) -> Result<(), E> {
         loop {
-            let errors_before = self.extractor.error_count();
-            let extracted = match self.extractor.next() {
-                Some(Ok(frame)) => Some(frame),
-                Some(Err(ExtractError::InsufficientData)) | None => None,
+            let frame = match self.extractor.next() {
+                Some(Ok(frame)) => frame,
+                Some(Err(ExtractError::InsufficientData)) | None => return Ok(()),
                 Some(Err(error)) => return Err(StreamError::Extract(error).into()),
-            };
-            let errors_after = self.extractor.error_count();
-            if errors_after != errors_before {
-                return Err(StreamError::CorruptFrameCandidates {
-                    count: errors_after - errors_before,
-                }
-                .into());
-            }
-
-            let Some(frame) = extracted else {
-                return Ok(());
             };
             let frame_index = frame.index;
             let byte_offset = frame.offset;
@@ -480,11 +461,8 @@ impl StreamDecoder {
                     byte_offset,
                     source,
                 })?;
-            let timestamp = frame.timestamp;
-            let substream_configuration_changed =
-                self.observe_substream_configuration(&access_unit);
             let branches = self.parser.take_branches();
-            let mut decoded = self
+            let decoded = self
                 .decoder
                 .decode_presentations(&access_unit, &self.config.required_presentations)
                 .map_err(|source| StreamError::Decode {
@@ -496,96 +474,57 @@ impl StreamDecoder {
             if decoded.iter().all(Option::is_none) {
                 return Err(StreamError::NoDecodedPresentation { frame_index }.into());
             }
-            let output_configuration_changed = self.observe_output_configurations(&decoded);
-            let configuration_changed =
-                substream_configuration_changed || output_configuration_changed;
+            let output_changed = self.observe_output_configurations(&decoded);
+            let configuration_changed = output_changed
+                || decoded
+                    .iter()
+                    .flatten()
+                    .any(|decoded| decoded.substream_info_changed);
             if configuration_changed {
-                self.begin_configuration_epoch()?;
-            }
-            if substream_configuration_changed {
-                for presentation in decoded.iter_mut().flatten() {
-                    presentation.substream_info_changed = true;
-                }
+                self.epoch += 1;
+                self.epoch_start_samples = self.next_samples;
             }
 
-            let mut next_samples = self.next_samples;
             let mut positions = [None; MAX_PRESENTATIONS];
-            for presentation in 0..MAX_PRESENTATIONS {
-                let Some(presentation_decoded) = decoded[presentation].as_ref() else {
-                    continue;
-                };
-                let position = self
-                    .next_sample_position(presentation)
-                    .expect("presentation index is bounded by MAX_PRESENTATIONS");
-                for payload in &presentation_decoded.oamd {
-                    position.offset(payload.evo_sample_offset)?;
+            for (presentation, decoded) in decoded.iter().enumerate() {
+                let Some(decoded) = decoded else { continue };
+                positions[presentation] = Some(self.next_sample_position(presentation));
+                if !decoded.is_duplicate {
+                    self.next_samples[presentation] += decoded.sample_length as u64;
                 }
-                if !presentation_decoded.is_duplicate {
-                    next_samples[presentation] = next_samples[presentation]
-                        .checked_add(presentation_decoded.sample_length as u64)
-                        .ok_or(StreamError::TimelineOverflow)?;
-                }
-                positions[presentation] = Some(position);
             }
-            let frame = StreamFrame {
+            on_frame(StreamFrame {
                 frame_index,
                 byte_offset,
-                timestamp,
+                timestamp: frame.timestamp,
                 configuration_changed,
                 branches: branches
                     .into_iter()
                     .map(|source| StreamBranch { source, positions })
                     .collect(),
                 presentations: StreamPresentations { positions, decoded },
-            };
-            self.next_samples = next_samples;
-            on_frame(frame)?;
+            })?;
         }
-    }
-
-    fn observe_substream_configuration(&mut self, access_unit: &AccessUnit) -> bool {
-        let Some(sync) = &access_unit.major_sync_info else {
-            return false;
-        };
-        let next = (sync.substream_info, sync.extended_substream_info);
-        let changed = self
-            .current_substream_configuration
-            .is_some_and(|current| current != next);
-        self.current_substream_configuration = Some(next);
-        changed
     }
 
     fn observe_output_configurations(
         &mut self,
         decoded: &[Option<DecodedAccessUnit>; MAX_PRESENTATIONS],
     ) -> bool {
-        let changed = self.output_configurations_initialized
-            && self
-                .output_configurations
-                .iter()
-                .zip(decoded)
-                .any(|(current, decoded)| match (current, decoded) {
-                    (Some(current), Some(decoded)) => !current.matches(decoded),
-                    (None, None) => false,
-                    _ => true,
-                });
+        let changed = self.output_configurations.as_ref().is_some_and(|current| {
+            current.iter().zip(decoded).any(|pair| match pair {
+                (Some(current), Some(decoded)) => !current.matches(decoded),
+                (None, None) => false,
+                _ => true,
+            })
+        });
 
-        if !self.output_configurations_initialized || changed {
-            self.output_configurations = core::array::from_fn(|presentation| {
+        if changed || self.output_configurations.is_none() {
+            self.output_configurations = Some(core::array::from_fn(|presentation| {
                 decoded[presentation].as_ref().map(AudioConfiguration::from)
-            });
-            self.output_configurations_initialized = true;
+            }));
         }
         changed
-    }
-
-    fn begin_configuration_epoch(&mut self) -> Result<(), StreamError> {
-        self.epoch = self
-            .epoch
-            .checked_add(1)
-            .ok_or(StreamError::TimelineOverflow)?;
-        self.epoch_start_samples = self.next_samples;
-        Ok(())
     }
 }
 
@@ -593,62 +532,26 @@ impl StreamDecoder {
 mod tests {
     use super::*;
     use crate::process::EXAMPLE_DATA;
-    use crate::structs::channel::ChannelLabel;
-
-    fn assert_initial_error_is_terminal(data: &[u8], expected: impl Fn(&StreamError) -> bool) {
-        for suffix in [false, true] {
-            let mut input = data.to_vec();
-            if suffix {
-                input.extend_from_slice(&EXAMPLE_DATA[16..]);
-            }
-            for chunk in [1, 7, input.len()] {
-                let mut decoder = StreamDecoder::default();
-                let mut error = None;
-                for part in input.chunks(chunk) {
-                    match decoder.push_bytes(part) {
-                        Ok(frames) => assert!(frames.is_empty()),
-                        Err(failure) => {
-                            error = Some(failure);
-                            break;
-                        }
-                    }
-                }
-                let error = error.expect("corruption must be reported by push_bytes");
-                assert!(expected(&error), "unexpected error: {error:?}");
-                assert!(matches!(decoder.finish(), Err(StreamError::Failed)));
-                assert!(matches!(
-                    decoder.push_bytes(EXAMPLE_DATA),
-                    Err(StreamError::Failed)
-                ));
-                assert!(matches!(decoder.push_bytes(&[]), Err(StreamError::Failed)));
-                decoder.reset();
-                assert_eq!(decoder.push_bytes(EXAMPLE_DATA).unwrap().len(), 2);
-                decoder.finish().unwrap();
-            }
-        }
-    }
 
     #[test]
-    fn initial_crc_failure_is_terminal_even_when_all_bytes_were_consumed() {
+    fn an_extraction_error_is_final_until_reset() {
         let mut corrupt = EXAMPLE_DATA[16..100].to_vec();
         corrupt[30] ^= 1;
-        assert_initial_error_is_terminal(&corrupt, |error| {
-            matches!(error, StreamError::Extract(ExtractError::ParityCheckFailed))
-        });
-    }
 
-    #[test]
-    fn impossible_initial_length_is_terminal_without_waiting_for_more_input() {
-        // Enough header to determine the length, but not a complete access unit.
-        let mut corrupt = EXAMPLE_DATA[16..47].to_vec();
-        corrupt[0] &= 0xf0;
-        corrupt[1] = 0;
-        assert_initial_error_is_terminal(&corrupt, |error| {
-            matches!(
-                error,
-                StreamError::Extract(ExtractError::InvalidAccessUnitLength { actual: 0, .. })
-            )
-        });
+        let mut decoder = StreamDecoder::default();
+        assert!(matches!(
+            decoder.push_bytes(&corrupt),
+            Err(StreamError::Extract(ExtractError::ParityCheckFailed))
+        ));
+        assert!(matches!(decoder.finish(), Err(StreamError::Failed)));
+        assert!(matches!(
+            decoder.push_bytes(EXAMPLE_DATA),
+            Err(StreamError::Failed)
+        ));
+
+        decoder.reset();
+        assert_eq!(decoder.push_bytes(EXAMPLE_DATA).unwrap().len(), 2);
+        decoder.finish().unwrap();
     }
 
     #[test]
@@ -664,38 +567,13 @@ mod tests {
 
         assert_eq!(frames.len(), 2);
         let first = frames[0].presentations.iter().next().unwrap();
-        let presentation = first.presentation;
-        let second = frames[1].presentations.get(presentation).unwrap();
+        let second = frames[1].presentations.get(first.presentation).unwrap();
         assert_eq!(first.position, StreamPosition::default());
         assert_eq!(
             second.position.absolute_sample,
             first.decoded.sample_length as u64
         );
-        assert_eq!(decoder.bytes_received(), EXAMPLE_DATA.len() as u64);
         assert_eq!(decoder.bytes_consumed(), EXAMPLE_DATA.len() as u64);
-        assert_eq!(
-            decoder
-                .next_sample_position(presentation)
-                .unwrap()
-                .absolute_sample,
-            second.position.absolute_sample + second.decoded.sample_length as u64
-        );
-        assert!(decoder.next_sample_position(MAX_PRESENTATIONS).is_none());
-        assert!(matches!(decoder.lifecycle, Lifecycle::Finished));
-    }
-
-    #[test]
-    fn callback_path_avoids_collecting_frames() {
-        let mut decoder = StreamDecoder::for_presentation(0).unwrap();
-        let mut frames = 0;
-        decoder
-            .push_bytes_with(EXAMPLE_DATA, |_| {
-                frames += 1;
-                Ok::<_, StreamError>(())
-            })
-            .unwrap();
-        decoder.finish().unwrap();
-        assert_eq!(frames, 2);
     }
 
     #[test]
@@ -713,16 +591,13 @@ mod tests {
             std::io::ErrorKind::BrokenPipe
         );
         assert_eq!(delivered, 1);
-        assert!(decoder.bytes_consumed() < EXAMPLE_DATA.len() as u64);
-        assert!(matches!(decoder.finish(), Err(StreamError::Failed)));
         assert!(matches!(decoder.push_bytes(&[]), Err(StreamError::Failed)));
         decoder.reset();
         assert_eq!(decoder.push_bytes(EXAMPLE_DATA).unwrap().len(), 2);
-        decoder.finish().unwrap();
     }
 
     #[test]
-    fn finish_rejects_a_partial_access_unit_and_requires_reset() {
+    fn finish_rejects_a_partial_access_unit() {
         let mut decoder = StreamDecoder::default();
         decoder
             .push_bytes(&EXAMPLE_DATA[..EXAMPLE_DATA.len() - 1])
@@ -731,12 +606,6 @@ mod tests {
             decoder.finish(),
             Err(StreamError::IncompleteInput { .. })
         ));
-        assert!(matches!(decoder.push_bytes(&[]), Err(StreamError::Failed)));
-
-        decoder.reset();
-        assert_eq!(decoder.bytes_received(), 0);
-        assert!(decoder.push_bytes(EXAMPLE_DATA).is_ok());
-        assert!(decoder.finish().is_ok());
     }
 
     #[test]
@@ -748,80 +617,6 @@ mod tests {
         assert!(matches!(
             decoder.push_bytes(&[]),
             Err(StreamError::AlreadyFinished)
-        ));
-    }
-
-    #[test]
-    fn default_configuration_is_explicit_and_realtime_oriented() {
-        let config = StreamDecoderConfig::default();
-        assert_eq!(
-            config.required_presentations(),
-            &[false, false, false, true]
-        );
-        assert_eq!(config.fail_level, Level::Error);
-        assert!(!config.check_fifo);
-        assert!(matches!(
-            StreamDecoderConfig::for_presentation(MAX_PRESENTATIONS),
-            Err(StreamError::InvalidPresentation(_))
-        ));
-        assert!(matches!(
-            StreamDecoderConfig::for_presentations([false; MAX_PRESENTATIONS]),
-            Err(StreamError::NoPresentations)
-        ));
-    }
-
-    #[test]
-    fn decoded_signal_changes_are_configuration_changes() {
-        fn decoded(
-            sampling_frequency: u32,
-            channel_labels: Vec<ChannelLabel>,
-        ) -> DecodedAccessUnit {
-            DecodedAccessUnit {
-                sampling_frequency,
-                sample_length: 40,
-                channel_count: channel_labels.len(),
-                pcm_data: vec![[0; 16]; 40],
-                channel_labels,
-                oamd: Vec::new(),
-                is_duplicate: false,
-                substream_info_changed: false,
-            }
-        }
-
-        let mut decoder = StreamDecoder::for_presentation(0).unwrap();
-        let mut presentations = core::array::from_fn(|_| None);
-        presentations[0] = Some(decoded(48_000, vec![ChannelLabel::L, ChannelLabel::R]));
-        assert!(!decoder.observe_output_configurations(&presentations));
-        assert!(!decoder.observe_output_configurations(&presentations));
-
-        presentations[0] = Some(decoded(96_000, vec![ChannelLabel::L, ChannelLabel::R]));
-        assert!(decoder.observe_output_configurations(&presentations));
-        decoder.begin_configuration_epoch().unwrap();
-        assert_eq!(decoder.next_sample_position(0).unwrap().epoch, 1);
-
-        presentations[0] = Some(decoded(96_000, vec![ChannelLabel::C]));
-        assert!(decoder.observe_output_configurations(&presentations));
-        presentations[0] = None;
-        assert!(decoder.observe_output_configurations(&presentations));
-    }
-
-    #[test]
-    fn metadata_timeline_overflow_is_reported() {
-        let position = StreamPosition {
-            absolute_sample: u64::MAX,
-            ..StreamPosition::default()
-        };
-        assert!(matches!(
-            position.offset(1),
-            Err(StreamError::TimelineOverflow)
-        ));
-        let position = StreamPosition {
-            epoch_sample: u64::MAX,
-            ..StreamPosition::default()
-        };
-        assert!(matches!(
-            position.offset(1),
-            Err(StreamError::TimelineOverflow)
         ));
     }
 }

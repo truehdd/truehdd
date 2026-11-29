@@ -14,7 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ParserState::restart_stream_clock`, the part of `restart_stream_for_branch` that does not wait for a restart header
 - `DecodeError::UnreadableObjectAudioMetadata` and `ExtraDataError::EvoFrameOverrun`
 - `process::stream::StreamDecoder` takes a stream in fragments of any size and returns each decoded access unit with its PCM, object audio metadata and sample position per presentation. A change of layout or sample rate starts a new epoch, and an error is final until `reset` (#40, by @P0SlX)
-- `process::decode::AudioConfiguration` holds the sample rate and channel layout of a decoded access unit, to compare with a later one
 
 ### Changed
 - **BREAKING**: `Block::bypassed_lsb`, `Block::block_data` and `DecodedAccessUnit::pcm_data` are `Vec<[i32; 16]>` with one row per sample instead of 160-row arrays. Indexing by sample and channel works as before; code that names the array type or reads rows past the block or access unit has to change. Decoding an Atmos stream takes about 20% less time, most of it formerly spent copying unused rows (#42, by @superuser404notfound)
