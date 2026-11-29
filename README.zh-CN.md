@@ -71,6 +71,8 @@ truehdd [全局选项] <子命令>
 选项:
       --loglevel <LOGLEVEL>      设置日志级别 [默认: info]
                                  [可选值: off, error, warn, info, debug, trace]
+      --quick                    只读取开头十秒（不测量时长）
+      --json                     在标准输出打印机器可读的描述
       --strict                   将警告视为致命错误（遇到第一个警告即失败）
       --log-format <LOG_FORMAT>  日志输出格式 [默认: plain] [可选值: plain, json]
       --progress                 显示操作进度条
@@ -81,7 +83,48 @@ truehdd [全局选项] <子命令>
 ```bash
 # 分析 TrueHD 文件结构
 truehdd info movie.thd
+
+# 根据开头十秒显示流信息
+truehdd info --quick movie.thd
+
+# 同样的内容，供程序读取
+truehdd info --quick --json movie.thd
 ```
+
+`--quick` 在读完流的开头十秒（12000 个访问单元）后停止。这足以描述流并检测裁剪，而不必读完整部影片。时长、大小和平均数据率需要整个流，因此不会给出；此后发生的变化也不会被发现。
+
+如果流在中途改变布局，例如 5.1 的片头之后接 Atmos，则每种布局描述为一个分段，并给出该分段开始的访问单元和时间。
+
+**机器可读输出：**
+
+`--json` 在标准输出打印一个对象，代替文字报告。下面的例子只保留了对象表现：
+
+```json
+{
+  "version": "0.7.0",
+  "input": "movie.thd",
+  "complete": false,
+  "frames": 12000,
+  "rejectedFrames": 0,
+  "bytes": 5767168,
+  "duration": null,
+  "timestamp": null,
+  "trimmedSamples": 51200,
+  "segments": [
+    {"startFrame": 0, "startTime": 0.0, "frames": 12000, "samples": 480000,
+     "formatSync": "FBA", "sampleRate": 48000, "variableRate": true,
+     "peakDataRate": 5997, "substreams": 4, "atmos": true,
+     "presentations": [
+       {"index": 3, "channels": 14, "type": "independent", "of": null,
+        "bedConfiguration": ["LFE"], "dialogueLevel": -31, "mixLevel": 105,
+        "drcDefault": null, "channelFormat": null, "surroundEx": null,
+        "channelDistribution": null}
+     ]}
+  ]
+}
+```
+
+使用 `--quick` 时 `complete` 为 `false`，此时 `duration` 为 `null`，最后一个分段只统计已读取的帧。`duration` 和 `startTime` 的单位为秒，`peakDataRate` 的单位为 kbps。`rejectedFrames` 表示被提取器拒绝的候选帧数。当流未标示裁剪，或在已读取的范围内未标示时，`trimmedSamples` 为 `null`。表现的 `type` 为 `copy`、`downmix` 或 `independent`，其来源表现记在 `of` 中。表现 0 至 2 给出 `channelAssignment`，对象表现给出 `bedConfiguration`，其 `channels` 为元素数。
 
 ### `verify` - 一致性检查
 

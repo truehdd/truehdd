@@ -72,6 +72,8 @@ Arguments:
 Options:
       --loglevel <LOGLEVEL>      Set the log level [default: info]
                                  [possible values: off, error, warn, info, debug, trace]
+      --quick                    Read only the first ten seconds, and leave the duration unmeasured
+      --json                     Print a machine-readable description on stdout
       --strict                   Treat warnings as fatal errors (fail on first warning)
       --log-format <LOG_FORMAT>  Log output format [default: plain] [possible values: plain, json]
       --progress                 Show progress bars during operations
@@ -82,7 +84,48 @@ Options:
 ```bash
 # Analyze a TrueHD file
 truehdd info movie.thd
+
+# Describe a stream from its first ten seconds
+truehdd info --quick movie.thd
+
+# The same, for a program to read
+truehdd info --quick --json movie.thd
 ```
+
+`--quick` stops after ten seconds of the stream (12000 access units), which is enough to describe it and to detect a trim without reading a whole film. The duration, size and average data rate need the whole stream, so they are left out, and a change later in the stream goes unseen.
+
+A stream that changes its layout part way through, such as a 5.1 introduction followed by Atmos, is described as one segment for each layout, with the access unit and the time the segment starts at.
+
+**Machine-Readable Output:**
+
+`--json` prints one object on stdout in place of the report. This one is shortened to the object presentation:
+
+```json
+{
+  "version": "0.7.0",
+  "input": "movie.thd",
+  "complete": false,
+  "frames": 12000,
+  "rejectedFrames": 0,
+  "bytes": 5767168,
+  "duration": null,
+  "timestamp": null,
+  "trimmedSamples": 51200,
+  "segments": [
+    {"startFrame": 0, "startTime": 0.0, "frames": 12000, "samples": 480000,
+     "formatSync": "FBA", "sampleRate": 48000, "variableRate": true,
+     "peakDataRate": 5997, "substreams": 4, "atmos": true,
+     "presentations": [
+       {"index": 3, "channels": 14, "type": "independent", "of": null,
+        "bedConfiguration": ["LFE"], "dialogueLevel": -31, "mixLevel": 105,
+        "drcDefault": null, "channelFormat": null, "surroundEx": null,
+        "channelDistribution": null}
+     ]}
+  ]
+}
+```
+
+`complete` is `false` for a `--quick` run, whose `duration` is `null` and whose last segment counts only the frames read. `duration` and `startTime` are in seconds, and `peakDataRate` in kbps. `rejectedFrames` counts candidate frames the extractor refused. `trimmedSamples` is `null` when the stream signals no trim, or none within the part read. A presentation's `type` is `copy`, `downmix` or `independent`, with the presentation it derives from in `of`. Presentations 0 to 2 list their `channelAssignment`, and the object presentation its `bedConfiguration`, with `channels` counting its elements.
 
 ### `verify` - Conformance Checking
 

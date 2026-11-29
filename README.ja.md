@@ -72,6 +72,8 @@ TrueHD ストリームを解析し、デコードを行わずにその構造と�
 オプション:
       --loglevel <LOGLEVEL>      ログレベルを設定 [デフォルト: info]
                                  [可能な値: off, error, warn, info, debug, trace]
+      --quick                    先頭の 10 秒だけを読む（長さは測定しない）
+      --json                     機械可読な記述を標準出力に出力
       --strict                   警告を致命的エラーとして扱う（最初の警告で失敗）
       --log-format <LOG_FORMAT>  ログ出力形式 [デフォルト: plain] [可能な値: plain, json]
       --progress                 処理中に進捗バーを表示
@@ -82,7 +84,48 @@ TrueHD ストリームを解析し、デコードを行わずにその構造と�
 ```bash
 # TrueHD ファイルを解析
 truehdd info movie.thd
+
+# 先頭の 10 秒からストリームを表示
+truehdd info --quick movie.thd
+
+# 同じ内容をプログラム向けに出力
+truehdd info --quick --json movie.thd
 ```
+
+`--quick` はストリームの先頭 10 秒（12000 アクセスユニット）で読み取りを止める。ストリームの記述とトリムの検出にはこれで足り、映画 1 本を読み通す必要がない。長さ、サイズ、平均データレートはストリーム全体を必要とするため省略され、それより後で起きる変化は検出されない。
+
+5.1 の導入部に Atmos が続く場合のように、途中でレイアウトが変わるストリームは、レイアウトごとに 1 つのセグメントとして記述され、各セグメントが始まるアクセスユニットと時刻が示される。
+
+**機械可読な出力：**
+
+`--json` を指定すると、レポートの代わりにオブジェクトを標準出力に 1 つ出力する。次の例はオブジェクトプレゼンテーションだけに短縮してある：
+
+```json
+{
+  "version": "0.7.0",
+  "input": "movie.thd",
+  "complete": false,
+  "frames": 12000,
+  "rejectedFrames": 0,
+  "bytes": 5767168,
+  "duration": null,
+  "timestamp": null,
+  "trimmedSamples": 51200,
+  "segments": [
+    {"startFrame": 0, "startTime": 0.0, "frames": 12000, "samples": 480000,
+     "formatSync": "FBA", "sampleRate": 48000, "variableRate": true,
+     "peakDataRate": 5997, "substreams": 4, "atmos": true,
+     "presentations": [
+       {"index": 3, "channels": 14, "type": "independent", "of": null,
+        "bedConfiguration": ["LFE"], "dialogueLevel": -31, "mixLevel": 105,
+        "drcDefault": null, "channelFormat": null, "surroundEx": null,
+        "channelDistribution": null}
+     ]}
+  ]
+}
+```
+
+`--quick` で実行した場合 `complete` は `false` であり、`duration` は `null`、最後のセグメントは読み取ったフレームだけを数える。`duration` と `startTime` の単位は秒、`peakDataRate` は kbps である。`rejectedFrames` は抽出器が拒否したフレーム候補の数である。`trimmedSamples` は、ストリームがトリムを示さない場合、または読み取った範囲に示されなかった場合に `null` となる。プレゼンテーションの `type` は `copy`、`downmix`、`independent` のいずれかで、元になるプレゼンテーションは `of` に入る。プレゼンテーション 0 から 2 は `channelAssignment` を、オブジェクトプレゼンテーションは `bedConfiguration` を持ち、後者の `channels` はエレメント数である。
 
 ### `verify` - 適合性チェック
 

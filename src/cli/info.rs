@@ -13,42 +13,195 @@ use truehd::process::{
 use truehd::structs::access_unit::AccessUnit;
 use truehd::structs::channel::{ChannelGroup, ChannelLabel, FbaChannelMeaning};
 use truehd::structs::sync::{FormatInfo, MAJOR_SYNC_FBA, MAJOR_SYNC_FBB};
+use truehd::utils::errors::ExtractError;
+
+/// How far a quick run reads: ten seconds, an access unit being 1/1200 s at every rate.
+const QUICK_ACCESS_UNITS: usize = 12_000;
 
 pub fn cmd_info(args: &InfoArgs, cli: &Cli, multi: Option<&MultiProgress>) -> Result<()> {
     log::info!("Analyzing TrueHD stream: {}", args.input.display());
 
-    let analysis_result =
-        analyze_stream(&args.input, cli, multi).map_err(|source| crate::exit::ExitError {
+    let limit = args.quick.then_some(QUICK_ACCESS_UNITS);
+    let report = analyze_stream(&args.input, cli, multi, limit, !args.json).map_err(|source| {
+        crate::exit::ExitError {
             code: crate::exit::INPUT,
             source,
-        })?;
+        }
+    })?;
 
-    match analysis_result {
-        Some((stream_info, _timestamp, frame_count, total_bytes)) => {
-            // Final update with total frames and duration
-            update_final_stats(&stream_info, frame_count, total_bytes);
-        }
-        None => {
-            println!("No TrueHD major sync found in the file.");
-            println!("This doesn't appear to be a valid TrueHD stream.");
-        }
+    if args.json {
+        println!("{}", report.to_json(&args.input));
+    } else if report.segments.is_empty() {
+        println!("No TrueHD major sync found in the file.");
+        println!("This doesn't appear to be a valid TrueHD stream.");
+    } else {
+        report.print_summary();
     }
 
     Ok(())
 }
 
-type AnalysisResultTuple = (
-    AnalysisResult,
-    Option<truehd::structs::timestamp::Timestamp>,
-    usize,
-    usize,
-);
+/// What the analysis found, before any of it is laid out.
+#[derive(Default)]
+struct Report {
+    timestamp: Option<truehd::structs::timestamp::Timestamp>,
+    /// The stream as its major syncs describe it. A new entry starts wherever `decode`
+    /// would start a new output segment.
+    segments: Vec<Segment>,
+    trimmed_samples: Option<u32>,
+    frames: usize,
+    rejected_frames: usize,
+    bytes: usize,
+    /// Whether the input was read to its end, which a quick run may not do.
+    complete: bool,
+}
 
+struct Segment {
+    start_frame: usize,
+    frames: usize,
+    samples_per_au: usize,
+    stream: StreamInfo,
+    presentations: Vec<PresentationInfo>,
+}
+
+impl Segment {
+    fn describe(start_frame: usize, access_unit: &AccessUnit) -> Result<Option<Self>> {
+        let Some(major_sync) = &access_unit.major_sync_info else {
+            return Ok(None);
+        };
+
+        Ok(Some(Self {
+            start_frame,
+            frames: 0,
+            samples_per_au: major_sync.format_info.samples_per_au()?,
+            stream: StreamInfo::from_major_sync(major_sync)?,
+            presentations: PresentationBuilder::new(major_sync, access_unit)
+                .build_all_presentations(),
+        }))
+    }
+
+    /// What `decode` splits its output on: the layout fields of the major sync, the
+    /// sampling rate and each presentation's channel count.
+    fn layout(&self) -> impl PartialEq + '_ {
+        (
+            &self.stream.format_sync,
+            self.stream.sampling_frequency,
+            self.stream.substreams,
+            self.stream.substream_info,
+            self.stream.extended_substream_info,
+            self.presentations
+                .iter()
+                .map(|p| p.channels)
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn seconds(&self) -> f64 {
+        (self.frames * self.samples_per_au) as f64 / self.stream.sampling_frequency as f64
+    }
+
+    fn print(&self) {
+        display_stream_info(&self.stream);
+
+        println!("Presentation Information");
+        for presentation in &self.presentations {
+            display_presentation_info(presentation);
+        }
+        println!();
+    }
+}
+
+impl Report {
+    fn seconds(&self) -> f64 {
+        self.segments.iter().fold(0.0, |sum, s| sum + s.seconds())
+    }
+
+    fn print_summary(&self) {
+        if self.complete {
+            println!("Analysis Summary");
+        } else {
+            println!("Analysis Summary (quick: the start of the stream only)");
+        }
+        println!("  Frames processed          {}", self.frames);
+        if self.rejected_frames != 0 {
+            println!("  Frames rejected           {}", self.rejected_frames);
+        }
+        if self.segments.len() > 1 {
+            println!("  Stream changes            {}", self.segments.len() - 1);
+        }
+
+        let seconds = self.seconds();
+        if self.complete {
+            let size_mb = self.bytes as f64 / 1_000_000.0;
+            println!(
+                "  Size                      {size_mb:.2} MB ({} bytes)",
+                self.bytes
+            );
+            println!("  Duration                  {}", time_str(seconds));
+            if seconds > 0.0 {
+                let kbps = (self.bytes as f64 * 8.0) / (seconds * 1000.0);
+                println!("  Average data rate         {kbps:.1} kbps");
+            }
+        } else {
+            println!(
+                "  Duration                  not measured ({} read)",
+                time_str(seconds)
+            );
+        }
+
+        println!();
+    }
+
+    /// Result for callers that drive the CLI as a subprocess.
+    fn to_json(&self, input: &std::path::Path) -> String {
+        let mut start = 0.0;
+        let segments: Vec<_> = self
+            .segments
+            .iter()
+            .map(|segment| {
+                let start_time = start;
+                start += segment.seconds();
+                serde_json::json!({
+                    "startFrame": segment.start_frame,
+                    "startTime": start_time,
+                    "frames": segment.frames,
+                    "samples": segment.frames * segment.samples_per_au,
+                    "formatSync": segment.stream.format_name,
+                    "sampleRate": segment.stream.sampling_frequency,
+                    "variableRate": segment.stream.variable_rate,
+                    "peakDataRate": segment.stream.peak_data_rate,
+                    "substreams": segment.stream.substreams,
+                    "atmos": segment.stream.is_atmos,
+                    "presentations": segment.presentations.iter().map(PresentationInfo::to_json).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+
+        serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "input": input.to_string_lossy(),
+            "complete": self.complete,
+            "frames": self.frames,
+            "rejectedFrames": self.rejected_frames,
+            "bytes": self.bytes,
+            "duration": self.complete.then(|| self.seconds()),
+            "timestamp": self.timestamp.as_ref().map(ToString::to_string),
+            "trimmedSamples": self.trimmed_samples,
+            "segments": segments,
+        })
+        .to_string()
+    }
+}
+
+/// Reads the stream, or its first `limit` access units, printing what it finds as it
+/// finds it when `print` is set.
 fn analyze_stream(
     input_path: &std::path::Path,
     cli: &Cli,
     multi: Option<&MultiProgress>,
-) -> Result<Option<AnalysisResultTuple>> {
+    limit: Option<usize>,
+    print: bool,
+) -> Result<Report> {
     let mut input_reader = InputReader::new(input_path)?;
     let mut extractor = Extractor::default();
     let mut parser = Parser::default();
@@ -61,7 +214,16 @@ fn analyze_stream(
     };
     parser.set_fail_level(fail_level);
 
-    let mut context = AnalysisContext::default();
+    let mut context = AnalysisContext {
+        report: Report {
+            complete: true,
+            ..Default::default()
+        },
+        trim_known: false,
+        major_sync: None,
+        pb: None,
+        print,
+    };
 
     // Create progress bar for frame counting if enabled
     if let Some(multi) = multi {
@@ -73,235 +235,223 @@ fn analyze_stream(
     }
 
     input_reader.process_chunks(64 * 1024, |chunk| {
-        context.total_bytes += chunk.len();
+        context.report.bytes += chunk.len();
         extractor.push_bytes(chunk);
 
         for frame_result in extractor.by_ref() {
             let frame = match frame_result {
                 Ok(frame) => frame,
-                Err(_) => continue,
+                Err(ExtractError::InsufficientData) => continue,
+                Err(_) => {
+                    context.report.rejected_frames += 1;
+                    continue;
+                }
             };
 
             context.process_frame(&frame, &mut parser, cli)?;
+
+            if limit.is_some_and(|limit| context.report.frames >= limit) {
+                context.report.complete = false;
+                return Ok(false);
+            }
         }
 
         Ok(true)
     })?;
 
-    Ok(context.into_result())
+    Ok(context.finish())
 }
 
-#[derive(Default)]
 struct AnalysisContext {
-    timestamp: Option<truehd::structs::timestamp::Timestamp>,
-    analysis_result: Option<AnalysisResult>,
-    hires_timing_displayed: bool,
-    frame_count: usize,
-    info_displayed: bool,
+    report: Report,
+    trim_known: bool,
+    major_sync: Option<Vec<u8>>,
     pb: Option<ProgressBar>,
-    total_bytes: usize,
-}
-
-struct AnalysisResult {
-    stream_info: StreamInfo,
-    access_unit: AccessUnit,
-    hires_timing: Option<u32>,
+    print: bool,
 }
 
 impl AnalysisContext {
+    /// Prints through the spinner, which owns the terminal while it is drawn.
+    fn show(&self, lines: impl FnOnce()) {
+        if !self.print {
+            return;
+        }
+
+        match &self.pb {
+            Some(pb) => pb.suspend(lines),
+            None => lines(),
+        }
+    }
+
     fn process_frame(&mut self, frame: &Frame, parser: &mut Parser, cli: &Cli) -> Result<()> {
-        if self.analysis_result.is_none() || !self.hires_timing_displayed {
+        let index = self.report.frames;
+        let changed = frame.is_major_sync() && self.major_sync_changed(frame);
+
+        // Every access unit is parsed until the stream is described and its trim is
+        // known. After that only a major sync that differs from the one before it is,
+        // on its own, to see whether the stream turns into another there.
+        let access_unit = if self.report.segments.is_empty() || !self.trim_known {
             match parser.parse(frame) {
-                Ok(access_unit) => {
-                    if let Some(ts) = &frame.timestamp
-                        && self.timestamp.is_none()
-                    {
-                        self.timestamp = Some(ts.clone());
-                    }
-
-                    if let Some(major_sync) = &access_unit.major_sync_info {
-                        if self.analysis_result.is_none() {
-                            let stream_info = StreamInfo::from_major_sync(major_sync)?;
-                            self.analysis_result = Some(AnalysisResult {
-                                stream_info,
-                                access_unit,
-                                hires_timing: None,
-                            });
-
-                            // Display immediate info now that we have the major sync
-                            if !self.info_displayed {
-                                self.display_immediate_info();
-                                self.info_displayed = true;
-                            }
-                        }
-
-                        if !self.hires_timing_displayed
-                            && let Some(timing) = parser.hires_output_timing()
-                        {
-                            if let Some(result) = &mut self.analysis_result {
-                                result.hires_timing = Some(timing as u32);
-                            }
-
-                            // Print trim detection immediately when available
-                            // Temporarily pause progress bar for clean output
-                            if let Some(ref pb) = self.pb {
-                                pb.suspend(|| {
-                                        print!("Trim detection              ");
-                                        if timing != 0 {
-                                            println!("{timing} samples are trimmed from the beginning of the stream");
-                                        } else {
-                                            println!("No trimmed samples detected");
-                                        }
-                                        println!();
-                                    });
-                            } else {
-                                print!("Trim detection              ");
-                                if timing != 0 {
-                                    println!(
-                                        "{timing} samples are trimmed from the beginning of the stream"
-                                    );
-                                } else {
-                                    println!("No trimmed samples detected");
-                                }
-                                println!();
-                            }
-
-                            self.hires_timing_displayed = true;
-                        }
-                    }
-                }
+                Ok(access_unit) => Some(access_unit),
+                Err(e) if cli.strict => return Err(e),
                 Err(e) => {
-                    if cli.strict {
-                        return Err(e);
-                    }
-                    log::warn!("Parse error at frame {}: {e}", self.frame_count);
+                    log::warn!("Parse error at frame {index}: {e}");
+                    None
                 }
+            }
+        } else if changed {
+            let mut parser = Parser::default();
+            parser.set_check_fifo(false);
+            parser.parse(frame).ok()
+        } else {
+            None
+        };
+
+        if let Some(access_unit) = &access_unit {
+            if self.report.timestamp.is_none() {
+                self.report.timestamp = frame.timestamp.clone();
+            }
+
+            if let Some(segment) = Segment::describe(index, access_unit)? {
+                self.note_segment(segment);
+            }
+
+            if !self.trim_known
+                && access_unit.major_sync_info.is_some()
+                && let Some(timing) = parser.hires_output_timing()
+            {
+                self.report.trimmed_samples = Some(timing as u32);
+                self.trim_known = true;
+
+                self.show(|| {
+                    print!("Trim detection              ");
+                    if timing != 0 {
+                        println!("{timing} samples are trimmed from the beginning of the stream");
+                    } else {
+                        println!("No trimmed samples detected");
+                    }
+                    println!();
+                });
             }
         }
 
-        self.frame_count += 1;
+        self.report.frames += 1;
+        if let Some(segment) = self.report.segments.last_mut() {
+            segment.frames += 1;
+        }
 
-        if self.frame_count.is_multiple_of(100)
+        if self.report.frames.is_multiple_of(100)
             && let Some(ref pb) = self.pb
         {
-            pb.set_message(format!("Analyzing frames...       {}", self.frame_count));
+            pb.set_message(format!("Analyzing frames...       {}", self.report.frames));
             pb.tick();
         }
 
         Ok(())
     }
 
-    fn display_immediate_info(&self) {
-        if let Some(ref analysis) = self.analysis_result {
-            if let Some(ref pb) = self.pb {
-                pb.suspend(|| {
-                    println!();
-                    println!("TrueHD Stream Information");
-                    println!("=========================");
-                    println!();
+    /// Whether this major sync lays the stream out differently from the last one seen:
+    /// its 18 bytes up to `substream_info`, short of the levels and gains after them,
+    /// which may change at any major sync. A channel count that changes under the same
+    /// 18 bytes is not looked for.
+    fn major_sync_changed(&mut self, frame: &Frame) -> bool {
+        let Some(bytes) = frame.as_ref().get(4..22) else {
+            return false;
+        };
+        let changed = self.major_sync.as_deref() != Some(bytes);
+        if changed {
+            self.major_sync = Some(bytes.to_vec());
+        }
+        changed
+    }
 
-                    if let Some(ts) = &self.timestamp {
-                        println!("SMPTE Timestamp             {ts}");
-                        println!();
-                    }
-
-                    display_stream_info(&analysis.stream_info);
-                    display_presentations(&analysis.access_unit);
-                });
-            } else {
+    /// Takes a major sync's description as a new segment when it is the first, or lays
+    /// the stream out differently from the segment before it.
+    fn note_segment(&mut self, segment: Segment) {
+        match self.report.segments.last() {
+            None => self.show(|| {
                 println!();
                 println!("TrueHD Stream Information");
                 println!("=========================");
                 println!();
 
-                if let Some(ts) = &self.timestamp {
+                if let Some(ts) = &self.report.timestamp {
                     println!("SMPTE Timestamp             {ts}");
                     println!();
                 }
 
-                display_stream_info(&analysis.stream_info);
-                display_presentations(&analysis.access_unit);
+                segment.print();
+            }),
+            Some(last) if last.layout() != segment.layout() => {
+                let seconds = self.report.seconds();
+                self.show(|| {
+                    println!(
+                        "Stream change at access unit {} ({})",
+                        segment.start_frame,
+                        time_str(seconds)
+                    );
+                    println!();
+
+                    segment.print();
+                });
             }
+            Some(_) => return,
         }
+
+        self.report.segments.push(segment);
     }
 
-    fn into_result(self) -> Option<AnalysisResultTuple> {
-        // Finish progress bar
+    fn finish(self) -> Report {
         if let Some(ref pb) = self.pb {
             pb.finish_and_clear();
         }
 
         // A stream carrying no high-resolution timing field is legal, and says nothing
         // either way about trimming. Distinguish that from a signalled zero.
-        if self.analysis_result.is_some() && !self.hires_timing_displayed {
-            println!("Trim detection              Not signalled by this stream");
+        if self.print && !self.report.segments.is_empty() && !self.trim_known {
+            if self.report.complete {
+                println!("Trim detection              Not signalled by this stream");
+            } else {
+                println!("Trim detection              Not signalled in the part read");
+            }
             println!();
         }
 
-        self.analysis_result
-            .map(|result| (result, self.timestamp, self.frame_count, self.total_bytes))
+        self.report
     }
-}
-
-fn update_final_stats(analysis: &AnalysisResult, frame_count: usize, total_bytes: usize) {
-    println!("Analysis Summary");
-    println!("  Frames processed          {frame_count}");
-
-    // Format file size
-    let size_mb = total_bytes as f64 / 1_000_000.0;
-    println!("  Size                      {size_mb:.2} MB ({total_bytes} bytes)");
-
-    // Calculate and display duration
-    if let Ok(samples_per_au) = analysis
-        .access_unit
-        .major_sync_info
-        .as_ref()
-        .unwrap()
-        .format_info
-        .samples_per_au()
-    {
-        let total_samples = frame_count * samples_per_au;
-        let duration_secs = total_samples as f64 / analysis.stream_info.sampling_frequency as f64;
-        let duration_str = time_str(duration_secs);
-        println!("  Duration                  {duration_str}");
-
-        // Calculate average data rate
-        if duration_secs > 0.0 {
-            let avg_data_rate_kbps = (total_bytes as f64 * 8.0) / (duration_secs * 1000.0);
-            println!("  Average data rate         {avg_data_rate_kbps:.1} kbps");
-        }
-    }
-
-    println!();
 }
 
 struct StreamInfo {
+    format_name: &'static str,
     format_sync: String,
     sampling_frequency: u32,
     variable_rate: bool,
     peak_data_rate: u32,
     substreams: usize,
+    substream_info: u8,
+    extended_substream_info: u8,
     is_atmos: bool,
 }
 
 impl StreamInfo {
     fn from_major_sync(major_sync: &truehd::structs::sync::MajorSyncInfo) -> Result<Self> {
+        let format_name = match major_sync.format_sync {
+            MAJOR_SYNC_FBA => "FBA",
+            MAJOR_SYNC_FBB => "FBB",
+            _ => "unknown",
+        };
+
         Ok(Self {
-            format_sync: format!(
-                "{} ({:08X})",
-                match major_sync.format_sync {
-                    MAJOR_SYNC_FBA => "FBA",
-                    MAJOR_SYNC_FBB => "FBB",
-                    _ => "unknown",
-                },
-                major_sync.format_sync
-            ),
+            format_name,
+            format_sync: format!("{format_name} ({:08X})", major_sync.format_sync),
             sampling_frequency: major_sync.format_info.sampling_frequency_1()?,
             variable_rate: major_sync.variable_rate,
             peak_data_rate: (major_sync.peak_data_rate as u32
                 * major_sync.format_info.sampling_frequency_1()?)
                 / 16000,
             substreams: major_sync.substreams,
+            substream_info: major_sync.substream_info,
+            extended_substream_info: major_sync.extended_substream_info,
             // Bit 7 of substream_info selects the object presentation in FBA; in FBB the
             // upper nibble carries nothing.
             is_atmos: major_sync.format_sync != MAJOR_SYNC_FBB
@@ -387,6 +537,40 @@ impl PresentationInfo {
     }
 }
 
+impl PresentationInfo {
+    fn to_json(&self) -> serde_json::Value {
+        let (kind, of) = match self.presentation_type {
+            Some(PresentationType::CopyOf(of)) => (Some("copy"), Some(of)),
+            Some(PresentationType::DownmixOf(of)) => (Some("downmix"), Some(of)),
+            Some(PresentationType::Independent) => (Some("independent"), None),
+            Some(PresentationType::Invalid) => (Some("invalid"), None),
+            None => (None, None),
+        };
+        let labels: Vec<_> = self.assignments.iter().map(|c| format!("{c:?}")).collect();
+
+        let mut json = serde_json::json!({
+            "index": self.index,
+            "channels": self.channels,
+            "type": kind,
+            "of": of,
+            "channelFormat": self.channel_format,
+            "surroundEx": self.surround_ex,
+            "drcDefault": self.control,
+            "dialogueLevel": self.dialogue_level,
+            "mixLevel": self.mix_level,
+            "channelDistribution": self.chan_distribution,
+        });
+        // The object presentation's labels are those of its bed, not of all it carries.
+        let key = if self.index == 3 {
+            "bedConfiguration"
+        } else {
+            "channelAssignment"
+        };
+        json[key] = labels.into();
+        json
+    }
+}
+
 fn display_presentation_info(info: &PresentationInfo) {
     println!("  Presentation {}", info.index);
 
@@ -454,19 +638,6 @@ fn display_audio_control_info(info: &PresentationInfo) {
     if let Some(chan_distribution) = &info.chan_distribution {
         println!("    Channel distribution    {chan_distribution}");
     }
-}
-
-fn display_presentations(access_unit: &AccessUnit) {
-    println!("Presentation Information");
-    let major_sync = access_unit.major_sync_info.as_ref().unwrap();
-
-    let presentation_builder = PresentationBuilder::new(major_sync, access_unit);
-    let presentations = presentation_builder.build_all_presentations();
-
-    for presentation in presentations {
-        display_presentation_info(&presentation);
-    }
-    println!();
 }
 
 struct PresentationBuilder<'a> {
@@ -671,8 +842,49 @@ impl<'a> PresentationBuilder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser as _;
     use truehd::structs::block::Block;
     use truehd::structs::restart_header::RestartHeader;
+
+    fn analyze(data: &[u8], limit: Option<usize>) -> Report {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stream.mlp");
+        std::fs::write(&path, data).unwrap();
+        let cli = Cli::parse_from([
+            "truehdd".into(),
+            "info".into(),
+            path.clone().into_os_string(),
+        ]);
+
+        analyze_stream(&path, &cli, None, limit, false).unwrap()
+    }
+
+    #[test]
+    fn a_quick_run_stops_at_its_limit_and_says_it_did_not_finish() {
+        let report = analyze(
+            include_bytes!("../../truehd/tests/assets/fba_2ch.mlp"),
+            Some(10),
+        );
+
+        assert_eq!((report.frames, report.complete), (10, false));
+    }
+
+    #[test]
+    fn a_stream_that_turns_into_another_is_described_as_two_segments() {
+        let mut data = include_bytes!("../../truehd/tests/assets/fba_2ch.mlp").to_vec();
+        data.extend_from_slice(include_bytes!(
+            "../../truehd/tests/assets/fba_atmos_obj.mlp"
+        ));
+
+        let report = analyze(&data, None);
+
+        let starts: Vec<_> = report
+            .segments
+            .iter()
+            .map(|s| (s.start_frame, s.stream.is_atmos))
+            .collect();
+        assert_eq!(starts, [(0, false), (152, true)]);
+    }
 
     #[test]
     fn a_substream_without_a_restart_header_has_no_channel_count() {

@@ -57,6 +57,14 @@ pub struct InfoArgs {
     /// Input TrueHD bitstream.
     #[arg(value_name = "INPUT")]
     pub input: PathBuf,
+
+    /// Read only the first ten seconds, and leave the duration unmeasured
+    #[arg(long)]
+    pub quick: bool,
+
+    /// Print a machine-readable description on stdout
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
