@@ -65,6 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `info` showed the 2-channel presentation's channel format and Surround EX flag on the 6-channel one, and neither on the 8-channel one. Each presentation now shows its own
 - `info` crashed on a stream whose first access unit has a substream that does not open with a restart header. It now leaves out that presentation's channel count
 
+#### `verify`
+- `verify --progress` left a copy of its spinner line above every finding on a terminal. Each line was sent to the terminal after the spinner had been drawn again
+
 ## [0.6.3] - 2026-11-14
 
 ### Added

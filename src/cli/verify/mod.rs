@@ -59,11 +59,12 @@ struct Emitter<'a> {
 impl Emitter<'_> {
     fn line(&mut self, text: &str) -> Result<()> {
         match self.progress {
-            // The bar owns the terminal while it is drawn.
-            Some(progress) => {
-                self.out.flush()?;
-                progress.suspend(|| writeln!(self.out, "{text}"))?;
-            }
+            // The bar owns the terminal while it is drawn, so the line has to reach the
+            // terminal before the bar is drawn again.
+            Some(progress) => progress.suspend(|| {
+                writeln!(self.out, "{text}")?;
+                self.out.flush()
+            })?,
             None => writeln!(self.out, "{text}")?,
         }
 
