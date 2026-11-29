@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Dropped the `chrono` build dependency, which RustSec now lists as unmaintained (RUSTSEC-2026-0543), and the fourteen crates only it pulled in. The build date in `--version` reads as before
+- `decode` takes about 10% less time on an Atmos stream. Comes from truehd (#42, by @superuser404notfound)
 
 ### Fixed
 
@@ -19,10 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `decode` wrote wrong audio for the rest of a stream that turns to another presentation layout with the same number of substreams, as where one Atmos title follows another. Comes from truehd
 - `decode` lost the start of the new stream where the substream count changes, as where a disc turns from 5.1 to Atmos. Up to two major sync periods were dropped or written as silence. Comes from truehd
 - `decode` starts a new segment when the sampling rate or channel count changes on its own. The rest used to go into the same file, under a header that no longer described it
+- `decode` wrote the CAF file of such a segment without a channel layout when the channel assignment changed under the same `substream_info`. Comes from truehd
 - `decode` starts the new segment at the next access unit decoded when the first one of a changed stream fails to decode. It used to carry on in the old file
 - A segment's files share one base name, numbered by the access unit where the segment starts in the stream, and the DAMF header names them. A segment that turns to Atmos after a restart used to be written under three names (#48)
 - `decode` and `verify` no longer report a FIFO underrun on every access unit after a change of presentation layout. Comes from truehd
 - `decode` and `verify` no longer report a seamless branch at every major sync after the first branch of a stream that had already restarted. Comes from truehd
+- `decode` and `verify` no longer report a fixed-rate mismatch on every access unit after a stream restart. Comes from truehd
 - `verify` no longer reports lossless check faults at a splice the buffer-model conditions reject. Comes from truehd
 
 #### Atmos output and `--bed-conform`
@@ -39,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `decode` wrote stereo by default, and wrong audio with `--presentation 2`, for a stream of two substreams whose 6-channel presentation is its stereo one and whose 8-channel presentation is not. Comes from truehd
 - `decode` wrote silence for a presentation requested together with a higher one that is a copy of a lower one, as `--presentation 1,2` on a stream whose 8-channel presentation is its stereo one. Comes from truehd
 - A stream whose major sync carries `extra_channel_meaning` without an Atmos presentation failed its major sync CRC and decoded to nothing. Comes from truehd
+- `decode` wrote one channel of silence for a stereo stream that sets the `extended_substream_info` bits, which are undefined there. Comes from truehd
 - `decode` ran a few samples long on a stream whose last access unit carries a major sync. Comes from truehd
 - `decode` could write wrong samples for a stereo, 5.1 or DVD-Audio substream that scales its dither noise, which no stream seen so far does. Comes from truehd
 

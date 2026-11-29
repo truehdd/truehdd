@@ -12,12 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AccessUnit::has_invalid_branch` and `DecoderState::has_invalid_branch` mark the access unit where the stream restarts: at a branch the buffer-model conditions reject (#37), or where `substream_info` changes
 - `PresentationMap::top_substream` and `presentation_topped_by` relate a presentation to the substream it ends at
 - `ParserState::restart_stream_clock`, the part of `restart_stream_for_branch` that does not wait for a restart header
-- `DecodeError::UnreadableObjectAudioMetadata` and `ExtraDataError::EvoFrameOverrun`
+- Error variants `DecodeError::UnreadableObjectAudioMetadata`, `ExtraDataError::EvoFrameOverrun`, `ExtractError::InvalidAccessUnitLength`, `ExtractError::InvalidSubstreamCount`, `SyncError::InvalidSubstreamCount`, `RestartHeaderError::ChannelRangeReversed` and `RestartHeaderError::MatrixChannelsLeaveNoNoise`. The error enums are not `non_exhaustive`, so a match over one of them needs the new arms
 - `process::stream::StreamDecoder` takes a stream in fragments of any size and returns each decoded access unit with its PCM, object audio metadata and sample position per presentation. A change of layout or sample rate starts a new epoch, and an error is final until `reset` (#40, by @P0SlX)
 
 ### Changed
 - **BREAKING**: `Block::bypassed_lsb`, `Block::block_data` and `DecodedAccessUnit::pcm_data` are `Vec<[i32; 16]>` with one row per sample instead of 160-row arrays. Indexing by sample and channel works as before; code that names the array type or reads rows past the block or access unit has to change. Decoding an Atmos stream takes about 20% less time, most of it formerly spent copying unused rows (#42, by @superuser404notfound)
-- `Crc8::update` advances eight bytes per step instead of one, with the same result. The substream check runs over every byte of the stream, and decoding takes 1 to 5% less time
+- `Crc8::update` advances eight bytes per step instead of one, with the same result. The substream check runs over every byte of the stream, and decoding takes 1 to 5% less time (#44, by @harletty)
 - **BREAKING**: `structs::oamd` re-exports the [`oamd`](https://crates.io/crates/oamd) crate, which now owns these structures. Every type and function keeps the path it had, but `TEST_DATA` is `EXAMPLE_DATA` there and the other test payloads are no longer public
 - Updated the `oamd` floor to 0.1.2. It rejects malformed metadata it used to panic on or misread, and corrects the depth factor of a screen-anchored object, the gain of an object coded to repeat the previous object's, and the reserved divergence mode 3
 
