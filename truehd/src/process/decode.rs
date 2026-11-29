@@ -144,6 +144,33 @@ pub struct DecodedAccessUnit {
     pub substream_info_changed: bool,
 }
 
+/// Owned snapshot of a decoded presentation's sample rate and channel layout.
+#[derive(Debug, Clone)]
+pub struct AudioConfiguration {
+    sampling_frequency: u32,
+    channel_count: usize,
+    channel_labels: Vec<ChannelLabel>,
+}
+
+impl From<&DecodedAccessUnit> for AudioConfiguration {
+    fn from(decoded: &DecodedAccessUnit) -> Self {
+        Self {
+            sampling_frequency: decoded.sampling_frequency,
+            channel_count: decoded.channel_count,
+            channel_labels: decoded.channel_labels.clone(),
+        }
+    }
+}
+
+impl AudioConfiguration {
+    /// Compares the native audio configuration without allocating.
+    pub fn matches(&self, decoded: &DecodedAccessUnit) -> bool {
+        self.sampling_frequency == decoded.sampling_frequency
+            && self.channel_count == decoded.channel_count
+            && self.channel_labels == decoded.channel_labels
+    }
+}
+
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct DecoderSubstreamState {
