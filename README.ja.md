@@ -248,10 +248,18 @@ Evolution フレームは、アクセスユニットとそのフレーム自身�
   "sampleRate": 48000,
   "presentations": [
     {"index": 3, "format": "damf", "channels": 12,
-     "files": ["out.atmos", "out.atmos.audio", "out.atmos.metadata"]}
+     "files": ["out.atmos", "out.atmos.audio", "out.atmos.metadata"],
+     "segments": [
+       {"startFrame": 0, "startTime": 0, "frames": 225526, "samples": 9021040,
+        "sampleRate": 48000, "format": "damf", "channels": 12,
+        "bedChannels": 1, "objects": 11,
+        "files": ["out.atmos", "out.atmos.audio", "out.atmos.metadata"]}
+     ]}
   ]
 }
 ```
+
+途中でレイアウトが変わるストリームはセグメントごとに別のファイル群として書き出され、`segments` がそれらを列挙する。各項目は、そのセグメントがストリーム中で始まるアクセスユニットと時刻（秒）、長さ、およびそのセグメントのファイルを示す。オブジェクトオーディオメタデータを持たないセグメントでは `bedChannels` と `objects` は `null` である。5.1 が Atmos に変わる場合のように、あるセグメントが直前のセグメントとは別のプレゼンテーションに属することがあるため、全体のタイムラインが必要な呼び出し側はすべてのプレゼンテーションのセグメントを読む。
 
 `channels` はチャンネル数が判明するまで `null` である。`skippedFrames` は抽出器が利用できず再同期によって飛ばしたフレーム数である。`concealedFrames` は解析またはデコードできず、代わりに無音として書き出したフレーム数であり、`frames` にも含まれる。`branches` はデコーダのバッファモデルを満たすシームレス分岐点の数、`invalidBranches` は満たさないものの数であり、後者は適合性の問題であってデコード結果のサンプルは変わらない。ログは標準エラーに出力されるため、標準出力にはこのオブジェクトのみが含まれる。ログも機械可読にする場合は `--log-format json` を使用する。
 

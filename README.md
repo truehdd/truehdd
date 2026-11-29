@@ -248,10 +248,18 @@ Evolution frames carry protection words holding a truncated HMAC-SHA-256 over th
   "sampleRate": 48000,
   "presentations": [
     {"index": 3, "format": "damf", "channels": 12,
-     "files": ["out.atmos", "out.atmos.audio", "out.atmos.metadata"]}
+     "files": ["out.atmos", "out.atmos.audio", "out.atmos.metadata"],
+     "segments": [
+       {"startFrame": 0, "startTime": 0, "frames": 225526, "samples": 9021040,
+        "sampleRate": 48000, "format": "damf", "channels": 12,
+        "bedChannels": 1, "objects": 11,
+        "files": ["out.atmos", "out.atmos.audio", "out.atmos.metadata"]}
+     ]}
   ]
 }
 ```
+
+A stream that changes its layout is written as one set of files for each segment, and `segments` lists them: the access unit and the time in seconds the segment starts at in the stream, its length, and its own files. `bedChannels` and `objects` are `null` for a segment without object audio metadata. A segment can belong to another presentation than the one before it, as when 5.1 turns into Atmos, so a caller wanting the whole timeline reads the segments of every presentation.
 
 `channels` is `null` until the channel count is known. `skippedFrames` counts frames the extractor could not use and resynchronised past. `concealedFrames` counts frames that could not be parsed or decoded and were written as silence instead; `frames` includes them. `branches` counts seamless branch points that satisfy the decoder buffer model and `invalidBranches` those that do not; the latter is a conformance finding and does not change the decoded samples. Logs stay on stderr, so stdout carries only this object. Use `--log-format json` for machine-readable logs as well.
 

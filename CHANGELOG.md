@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `info --quick` reads the first ten seconds of a stream and stops, so a film on a slow or network drive is described at once. It still detects a trim, and leaves out the duration, size and average data rate, which need the whole stream
 - `info --json` prints the description as one JSON object on stdout: the stream's format, the trim, and each presentation's channels, channel assignment or bed configuration, dialogue level and mix level
 - `info` describes a stream that changes its layout part way through as one segment for each layout, with the access unit and the time each starts at. It used to describe the first layout only
+- `decode --json` lists the segments of each presentation: where each starts in the stream, its length, its channels with the bed channels and objects among them, and its files
 
 ### Changed
 - Dropped the `chrono` build dependency, which RustSec now lists as unmaintained (RUSTSEC-2026-0543), and the fourteen crates only it pulled in. The build date in `--version` reads as before

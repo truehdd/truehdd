@@ -247,10 +247,18 @@ Evolution 帧携带保护字，内容为对访问单元及该帧本身计算的�
   "sampleRate": 48000,
   "presentations": [
     {"index": 3, "format": "damf", "channels": 12,
-     "files": ["out.atmos", "out.atmos.audio", "out.atmos.metadata"]}
+     "files": ["out.atmos", "out.atmos.audio", "out.atmos.metadata"],
+     "segments": [
+       {"startFrame": 0, "startTime": 0, "frames": 225526, "samples": 9021040,
+        "sampleRate": 48000, "format": "damf", "channels": 12,
+        "bedChannels": 1, "objects": 11,
+        "files": ["out.atmos", "out.atmos.audio", "out.atmos.metadata"]}
+     ]}
   ]
 }
 ```
+
+中途改变布局的流会按分段分别写成各自的一组文件，`segments` 列出这些分段：该分段在流中开始的访问单元和时间（秒）、长度，以及它自己的文件。不含对象音频元数据的分段，其 `bedChannels` 和 `objects` 为 `null`。一个分段可能与前一个分段属于不同的表现，例如 5.1 变为 Atmos 时，因此需要完整时间线的调用方应读取所有表现的分段。
 
 `channels` 在通道数未知前为 `null`。`skippedFrames` 表示提取器无法使用并重新同步跳过的帧数。`concealedFrames` 表示因无法解析或解码而改以静音写出的帧数，这些帧也计入 `frames`。`branches` 表示符合解码器缓冲模型的无缝分支点数量，`invalidBranches` 表示不符合的数量；后者属于一致性问题，不会改变解码得到的采样。日志始终输出到标准错误，因此标准输出只包含该对象。如需机器可读的日志，请使用 `--log-format json`。
 

@@ -36,6 +36,10 @@ pub struct DecodeHandler {
     pub total_samples: u64,
     pub final_sample_rate: u32,
     segment_start_samples: u64,
+    segment_start_frames: u64,
+    segment_start_time: f64,
+    segment_first_file: usize,
+    segments: Vec<SegmentSummary>,
     is_segmented: bool,
     pub start_time: Instant,
 
@@ -62,6 +66,25 @@ pub struct DecodeHandler {
 
     // Flag to track if current frame was processed during probing finalization
     current_frame_processed: bool,
+}
+
+/// A stretch of a presentation written as one set of files.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SegmentSummary {
+    /// The stream's access unit index the segment starts at.
+    pub start_frame: u64,
+    /// Seconds of the stream decoded before the segment.
+    pub start_time: f64,
+    pub frames: u64,
+    pub samples: u64,
+    pub sample_rate: u32,
+    pub format: &'static str,
+    /// Channels in the written audio, or decoded where none is written.
+    pub channels: usize,
+    /// Bed channels and objects among `channels`, for a segment with object audio
+    /// metadata.
+    pub atmos: Option<(usize, usize)>,
+    pub files: Vec<PathBuf>,
 }
 
 // Structure to hold channel count information
@@ -203,6 +226,10 @@ impl DecodeHandler {
             total_samples: 0,
             final_sample_rate: 48000,
             segment_start_samples: 0,
+            segment_start_frames: 0,
+            segment_start_time: 0.0,
+            segment_first_file: 0,
+            segments: Vec::new(),
             is_segmented: false,
             start_time: Instant::now(),
 
@@ -231,6 +258,7 @@ impl DecodeHandler {
     pub(crate) fn handle_decoded_frame(
         &mut self,
         decoded: truehd::process::decode::DecodedAccessUnit,
+        stream_time: f64,
         pb: &Option<ProgressBar>,
         start_time: Instant,
     ) -> Result<()> {
@@ -240,6 +268,7 @@ impl DecodeHandler {
 
         // The first access unit of a segment gives its layout, whatever is written.
         if self.buffered_channel_count == 0 {
+            self.segment_start_time = stream_time;
             self.buffered_channel_count = decoded.channel_count;
             self.buffered_sample_rate = decoded.sampling_frequency;
             self.buffered_channel_labels = decoded.channel_labels.clone();
@@ -348,7 +377,6 @@ impl DecodeHandler {
             self.segment_index + 1
         );
 
-        self.segment_start_samples = self.total_samples;
         self.finalize()?;
         self.segment_index += 1;
         self.segment_start_au = stream_au;
@@ -891,9 +919,14 @@ impl DecodeHandler {
         self.effective_channel_count
     }
 
-    /// Whether this presentation carried object audio metadata.
-    pub(crate) fn has_atmos(&self) -> bool {
-        self.has_atmos
+    /// What the open segment is written as.
+    pub(crate) fn format_name(&self) -> &'static str {
+        match (self.has_atmos, self.format) {
+            (true, _) => "damf",
+            (false, AudioFormat::Caf) => "caf",
+            (false, AudioFormat::Pcm) => "pcm",
+            (false, AudioFormat::W64) => "w64",
+        }
     }
 
     pub(crate) fn finalize(&mut self) -> Result<()> {
@@ -911,7 +944,46 @@ impl DecodeHandler {
         if let Some(ref mut writer) = self.metadata_writer {
             writer.flush()?;
         }
+        self.close_segment();
         Ok(())
+    }
+
+    fn close_segment(&mut self) {
+        let samples = self.total_samples - self.segment_start_samples;
+        let files = self.produced_files[self.segment_first_file..].to_vec();
+        if samples == 0 && files.is_empty() {
+            return;
+        }
+
+        let channels = self
+            .effective_channel_count
+            .unwrap_or(self.buffered_channel_count);
+        let atmos = self.has_atmos.then(|| {
+            let bed = self.bed_indices.as_ref().map_or(0, Vec::len);
+            let objects = self.buffered_channel_count.saturating_sub(bed);
+            (channels.saturating_sub(objects), objects)
+        });
+
+        self.segments.push(SegmentSummary {
+            start_frame: self.segment_start_au,
+            start_time: self.segment_start_time,
+            frames: self.decoded_frames - self.segment_start_frames,
+            samples,
+            sample_rate: self.buffered_sample_rate,
+            format: self.format_name(),
+            channels,
+            atmos,
+            files,
+        });
+
+        self.segment_start_samples = self.total_samples;
+        self.segment_start_frames = self.decoded_frames;
+        self.segment_first_file = self.produced_files.len();
+    }
+
+    /// The segments closed so far, in stream order.
+    pub(crate) fn segments(&self) -> &[SegmentSummary] {
+        &self.segments
     }
 }
 

@@ -1,4 +1,4 @@
-use super::handler::DecodeHandler;
+use super::handler::{DecodeHandler, SegmentSummary};
 use crate::cli::command::{AudioFormat, DecodeArgs, FrameRate, WarpMode};
 use crate::cli::evo::{EvoKey, EvoVerifier, hex};
 use crate::input::InputReader;
@@ -79,6 +79,7 @@ pub struct PresentationSummary {
     pub format: &'static str,
     pub channels: Option<usize>,
     pub files: Vec<PathBuf>,
+    pub segments: Vec<SegmentSummary>,
 }
 
 // Control messages travel in-band on the data channels, in order with the
@@ -633,22 +634,12 @@ impl PresentationOutputs {
             summary.total_samples = summary.total_samples.max(handler.total_samples);
             summary.final_sample_rate = handler.final_sample_rate;
 
-            let format = match (handler.has_atmos(), index) {
-                (true, _) => "damf",
-                // Presentation 3 is written as CAF whatever was requested
-                (false, 3) => "caf",
-                (false, _) => match self.requested_format {
-                    AudioFormat::Caf => "caf",
-                    AudioFormat::Pcm => "pcm",
-                    AudioFormat::W64 => "w64",
-                },
-            };
-
             summary.presentations.push(PresentationSummary {
                 index,
-                format,
+                format: handler.format_name(),
                 channels: handler.channel_count(),
                 files: handler.produced_files().to_vec(),
+                segments: handler.segments().to_vec(),
             });
         }
 
@@ -669,23 +660,34 @@ fn run_writer_main(
     progress_counter: Arc<AtomicU64>,
 ) -> Result<(), PipelineError> {
     let mut stream_au = 0;
+    let mut stream_time = 0.0;
 
     for msg in rx {
         match msg {
             DecodeMsg::Decoded(mut slots) => {
+                // Every presentation of an access unit lasts the same time.
+                let duration = slots
+                    .iter()
+                    .flatten()
+                    .find(|decoded| !decoded.is_duplicate)
+                    .map_or(0.0, |decoded| {
+                        decoded.sample_length as f64 / decoded.sampling_frequency as f64
+                    });
+
                 for slot in 0..MAX_PRESENTATIONS {
                     let Some(decoded) = slots[slot].take() else {
                         continue;
                     };
 
                     let handler = outputs.handler_for(slot);
-                    if let Err(e) = process_frame(handler, decoded, stream_au, pb) {
+                    if let Err(e) = process_frame(handler, decoded, stream_au, stream_time, pb) {
                         outputs.finalize_best_effort();
                         return Err(PipelineError::Write(e));
                     }
                 }
 
                 stream_au += 1;
+                stream_time += duration;
                 let count = progress_counter.fetch_add(1, Ordering::Relaxed) + 1;
                 if let Some(pb) = pb {
                     pb.set_position(count);
@@ -707,13 +709,14 @@ fn process_frame(
     handler: &mut DecodeHandler,
     decoded: DecodedAccessUnit,
     stream_au: u64,
+    stream_time: f64,
     pb: Option<&ProgressBar>,
 ) -> Result<()> {
     if decoded.substream_info_changed || handler.segment_cannot_hold(&decoded) {
         handler.handle_stream_restart(stream_au)?;
     }
 
-    handler.handle_decoded_frame(decoded, &pb.cloned(), handler.start_time)?;
+    handler.handle_decoded_frame(decoded, stream_time, &pb.cloned(), handler.start_time)?;
 
     Ok(())
 }
@@ -773,6 +776,36 @@ impl SegmentDetector {
     }
 }
 
+fn json_paths(files: &[PathBuf]) -> String {
+    let files: Vec<String> = files
+        .iter()
+        .map(|file| crate::json::escape(&file.to_string_lossy()))
+        .collect();
+    files.join(",")
+}
+
+impl SegmentSummary {
+    fn to_json(&self) -> String {
+        let (bed_channels, objects) = match self.atmos {
+            Some((bed_channels, objects)) => (bed_channels.to_string(), objects.to_string()),
+            None => ("null".to_string(), "null".to_string()),
+        };
+        format!(
+            r#"{{"startFrame":{},"startTime":{},"frames":{},"samples":{},"sampleRate":{},"format":{},"channels":{},"bedChannels":{},"objects":{},"files":[{}]}}"#,
+            self.start_frame,
+            self.start_time,
+            self.frames,
+            self.samples,
+            self.sample_rate,
+            crate::json::escape(self.format),
+            self.channels,
+            bed_channels,
+            objects,
+            json_paths(&self.files)
+        )
+    }
+}
+
 impl DecodeSummary {
     /// Result summary for callers that drive the CLI as a subprocess.
     pub fn to_json(&self, input: &Path) -> String {
@@ -780,21 +813,23 @@ impl DecodeSummary {
             .presentations
             .iter()
             .map(|presentation| {
-                let files: Vec<String> = presentation
-                    .files
-                    .iter()
-                    .map(|file| crate::json::escape(&file.to_string_lossy()))
-                    .collect();
+                let files = json_paths(&presentation.files);
                 let channels = match presentation.channels {
                     Some(channels) => channels.to_string(),
                     None => "null".to_string(),
                 };
+                let segments: Vec<String> = presentation
+                    .segments
+                    .iter()
+                    .map(SegmentSummary::to_json)
+                    .collect();
                 format!(
-                    r#"{{"index":{},"format":{},"channels":{},"files":[{}]}}"#,
+                    r#"{{"index":{},"format":{},"channels":{},"files":[{}],"segments":[{}]}}"#,
                     presentation.index,
                     crate::json::escape(presentation.format),
                     channels,
-                    files.join(",")
+                    files,
+                    segments.join(",")
                 )
             })
             .collect();
@@ -1083,6 +1118,41 @@ mod tests {
 
         assert_eq!(spliced.len(), 2);
         assert!(std::fs::read(&spliced[1]).unwrap() == std::fs::read(&alone[0]).unwrap());
+    }
+
+    /// The result places each segment in the stream and gives it its own files.
+    #[test]
+    fn a_segment_is_listed_with_its_place_and_its_files() {
+        let six = include_bytes!("../../../truehd/tests/assets/fba_192k.mlp");
+        let first = decode(six).unwrap();
+
+        let mut bytes = six.to_vec();
+        bytes.extend_from_slice(include_bytes!(
+            "../../../truehd/tests/assets/fba_192k_8ch.mlp"
+        ));
+        let (_dir, result) = run(&bytes, AudioFormat::Caf, false);
+        let summary = result.unwrap_or_else(|e| panic!("{e}"));
+        let presentation = &summary.presentations[0];
+        let segments = &presentation.segments;
+
+        let listed: Vec<_> = segments
+            .iter()
+            .map(|segment| (segment.start_frame, segment.channels, &segment.files[..]))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (0, 6, &presentation.files[..1]),
+                (first, 8, &presentation.files[1..])
+            ]
+        );
+
+        // An access unit lasts a 1200th of a second at this rate.
+        assert!((segments[1].start_time - first as f64 / 1200.0).abs() < 1e-9);
+        assert_eq!(
+            segments[0].frames + segments[1].frames,
+            summary.decoded_frames
+        );
     }
 
     /// Runs the decoder thread over the example stream. The access units in `rejected`
