@@ -3,6 +3,7 @@ use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use log::Level;
 
 use super::command::{Cli, InfoArgs};
+use crate::exit::ExitError;
 use crate::input::InputReader;
 use crate::out::outln;
 use crate::timestamp::time_str;
@@ -24,9 +25,14 @@ pub fn cmd_info(args: &InfoArgs, cli: &Cli, multi: Option<&MultiProgress>) -> Re
 
     let limit = args.quick.then_some(QUICK_ACCESS_UNITS);
     let report = analyze_stream(&args.input, cli, multi, limit, !args.json).map_err(|source| {
-        crate::exit::ExitError {
-            code: crate::exit::INPUT,
-            source,
+        if source.is::<ExitError>() {
+            source
+        } else {
+            ExitError {
+                code: crate::exit::INPUT,
+                source,
+            }
+            .into()
         }
     })?;
 
@@ -249,7 +255,12 @@ fn analyze_stream(
                 }
             };
 
-            context.process_frame(&frame, &mut parser, cli)?;
+            context
+                .process_frame(&frame, &mut parser, cli)
+                .map_err(|source| ExitError {
+                    code: crate::exit::PARSE,
+                    source,
+                })?;
 
             if limit.is_some_and(|limit| context.report.frames >= limit) {
                 context.report.complete = false;
