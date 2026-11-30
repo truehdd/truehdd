@@ -273,6 +273,8 @@ With `--log-format json`, `--progress` writes a record to the log about twice a 
 
 `time` is the seconds of the stream decoded so far and `samples` their count in samples. `sampleRate` is the rate of the latest access unit, so across a change of rate `time` is the one to rely on. `totalFrames` is `null` when the frames were not counted first: for piped input, or with `--no-estimate-progress`.
 
+With the plain log format, the bar is drawn only on a terminal. Where the log goes to a pipe or a file, `--progress` writes the same message as a log line, `Decoded 26240 frames (00:00:21.867)`, at the same pace and whatever the log level.
+
 The exit code identifies which stage failed:
 
 | Code | Meaning |

@@ -7,6 +7,7 @@ use cli::verify::cmd_verify;
 use indicatif::MultiProgress;
 use indicatif_log_bridge::LogWrapper;
 use log::info;
+use std::io::IsTerminal;
 
 // The format writers model more of CAF, Wave64 and their integer encodings
 // than the CLI currently emits.
@@ -74,8 +75,10 @@ fn run() -> Result<()> {
     }
 
     // A JSON log carries progress as records of its own, whatever level it is read
-    // at, and a bar drawn over it would only break its lines.
-    let progress_records = cli.progress && matches!(cli.log_format, LogFormat::Json);
+    // at, and a bar drawn over it would only break its lines. So does a plain log that
+    // is not a terminal, where no bar can be drawn.
+    let progress_records = cli.progress
+        && (matches!(cli.log_format, LogFormat::Json) || !std::io::stderr().is_terminal());
     if progress_records {
         env_builder.filter(Some(cli::decode::PROGRESS_TARGET), log::LevelFilter::Info);
     }
