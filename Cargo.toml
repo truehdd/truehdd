@@ -12,6 +12,7 @@ repository = "https://github.com/truehdd/truehdd"
 build = "build.rs"
 authors = ["Rainbaby"]
 rust-version = "1.95.0"
+exclude = [".github/", "AGENTS.md", "deny.toml"]
 
 [[bin]]
 name = "truehdd"
