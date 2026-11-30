@@ -113,7 +113,7 @@ impl EvoPayload {
 ///
 /// The primary digest covers the access unit up to the `extra_data` header, then this frame with
 /// the protection words zeroed. The caller supplies the key; see
-/// [`ExtraData::verify_evo_protection`](crate::structs::extra_data::ExtraData::verify_evo_protection).
+/// `ExtraData::verify_evo_protection`, which the `evo-protection` feature enables.
 /// The secondary word is absent from every stream observed so far.
 #[derive(Debug, Default)]
 pub struct EvoProtection {

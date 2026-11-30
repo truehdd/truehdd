@@ -89,4 +89,4 @@ the two stages will disagree about the stream.
 
 ## License
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](../LICENSE) and [NOTICE](NOTICE) for details.
+Licensed under the Apache License, Version 2.0. See [LICENSE](https://github.com/truehdd/truehdd/blob/main/truehd/LICENSE) and [NOTICE](https://github.com/truehdd/truehdd/blob/main/truehd/NOTICE) for details.
