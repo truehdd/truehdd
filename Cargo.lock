@@ -594,9 +594,9 @@ dependencies = [
 
 [[package]]
 name = "oamd"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8474c72db517a73febe5a8366fb7ad8ac97c8d07277d6d2fc99208167724431d"
+checksum = "72038d162f3554a8a042cbe2ef854561645b339a3af406286ef1158d57dc5b14"
 dependencies = [
  "anyhow",
  "bitstream-io",
