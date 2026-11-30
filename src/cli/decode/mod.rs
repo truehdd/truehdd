@@ -5,6 +5,7 @@ mod progress;
 
 use super::command::{Cli, DecodeArgs};
 use crate::exit::ExitError;
+use crate::out::outln;
 use anyhow::Result;
 use indicatif::MultiProgress;
 use log::{Level, info};
@@ -82,7 +83,7 @@ pub fn cmd_decode(args: &DecodeArgs, cli: &Cli, multi: Option<&MultiProgress>) -
             info!("Decoding completed successfully");
 
             if args.json {
-                println!("{}", summary.to_json(&args.input));
+                outln!("{}", summary.to_json(&args.input));
             }
 
             Ok(())

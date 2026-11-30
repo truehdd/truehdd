@@ -4,6 +4,7 @@ use log::Level;
 
 use super::command::{Cli, InfoArgs};
 use crate::input::InputReader;
+use crate::out::outln;
 use crate::timestamp::time_str;
 use truehd::process::{
     PresentationMap, PresentationType,
@@ -30,10 +31,10 @@ pub fn cmd_info(args: &InfoArgs, cli: &Cli, multi: Option<&MultiProgress>) -> Re
     })?;
 
     if args.json {
-        println!("{}", report.to_json(&args.input));
+        outln!("{}", report.to_json(&args.input));
     } else if report.segments.is_empty() {
-        println!("No TrueHD major sync found in the file.");
-        println!("This doesn't appear to be a valid TrueHD stream.");
+        outln!("No TrueHD major sync found in the file.");
+        outln!("This doesn't appear to be a valid TrueHD stream.");
     } else {
         report.print_summary();
     }
@@ -103,11 +104,11 @@ impl Segment {
     fn print(&self) {
         display_stream_info(&self.stream);
 
-        println!("Presentation Information");
+        outln!("Presentation Information");
         for presentation in &self.presentations {
             display_presentation_info(presentation);
         }
-        println!();
+        outln!();
     }
 }
 
@@ -118,38 +119,38 @@ impl Report {
 
     fn print_summary(&self) {
         if self.complete {
-            println!("Analysis Summary");
+            outln!("Analysis Summary");
         } else {
-            println!("Analysis Summary (quick: the start of the stream only)");
+            outln!("Analysis Summary (quick: the start of the stream only)");
         }
-        println!("  Frames processed          {}", self.frames);
+        outln!("  Frames processed          {}", self.frames);
         if self.rejected_frames != 0 {
-            println!("  Frames rejected           {}", self.rejected_frames);
+            outln!("  Frames rejected           {}", self.rejected_frames);
         }
         if self.segments.len() > 1 {
-            println!("  Stream changes            {}", self.segments.len() - 1);
+            outln!("  Stream changes            {}", self.segments.len() - 1);
         }
 
         let seconds = self.seconds();
         if self.complete {
             let size_mb = self.bytes as f64 / 1_000_000.0;
-            println!(
+            outln!(
                 "  Size                      {size_mb:.2} MB ({} bytes)",
                 self.bytes
             );
-            println!("  Duration                  {}", time_str(seconds));
+            outln!("  Duration                  {}", time_str(seconds));
             if seconds > 0.0 {
                 let kbps = (self.bytes as f64 * 8.0) / (seconds * 1000.0);
-                println!("  Average data rate         {kbps:.1} kbps");
+                outln!("  Average data rate         {kbps:.1} kbps");
             }
         } else {
-            println!(
+            outln!(
                 "  Duration                  not measured ({} read)",
                 time_str(seconds)
             );
         }
 
-        println!();
+        outln!();
     }
 
     /// Result for callers that drive the CLI as a subprocess.
@@ -324,13 +325,14 @@ impl AnalysisContext {
                 self.trim_known = true;
 
                 self.show(|| {
-                    print!("Trim detection              ");
                     if timing != 0 {
-                        println!("{timing} samples are trimmed from the beginning of the stream");
+                        outln!(
+                            "Trim detection              {timing} samples are trimmed from the beginning of the stream"
+                        );
                     } else {
-                        println!("No trimmed samples detected");
+                        outln!("Trim detection              No trimmed samples detected");
                     }
-                    println!();
+                    outln!();
                 });
             }
         }
@@ -370,14 +372,14 @@ impl AnalysisContext {
     fn note_segment(&mut self, segment: Segment) {
         match self.report.segments.last() {
             None => self.show(|| {
-                println!();
-                println!("TrueHD Stream Information");
-                println!("=========================");
-                println!();
+                outln!();
+                outln!("TrueHD Stream Information");
+                outln!("=========================");
+                outln!();
 
                 if let Some(ts) = &self.report.timestamp {
-                    println!("SMPTE Timestamp             {ts}");
-                    println!();
+                    outln!("SMPTE Timestamp             {ts}");
+                    outln!();
                 }
 
                 segment.print();
@@ -385,12 +387,12 @@ impl AnalysisContext {
             Some(last) if last.layout() != segment.layout() => {
                 let seconds = self.report.seconds();
                 self.show(|| {
-                    println!(
+                    outln!(
                         "Stream change at access unit {} ({})",
                         segment.start_frame,
                         time_str(seconds)
                     );
-                    println!();
+                    outln!();
 
                     segment.print();
                 });
@@ -410,11 +412,11 @@ impl AnalysisContext {
         // either way about trimming. Distinguish that from a signalled zero.
         if self.print && !self.report.segments.is_empty() && !self.trim_known {
             if self.report.complete {
-                println!("Trim detection              Not signalled by this stream");
+                outln!("Trim detection              Not signalled by this stream");
             } else {
-                println!("Trim detection              Not signalled in the part read");
+                outln!("Trim detection              Not signalled in the part read");
             }
-            println!();
+            outln!();
         }
 
         self.report
@@ -461,14 +463,14 @@ impl StreamInfo {
 }
 
 fn display_stream_info(info: &StreamInfo) {
-    println!("Stream Information");
-    println!("  Format Sync               {}", info.format_sync);
-    println!("  Sampling rate             {} Hz", info.sampling_frequency);
-    println!("  Variable rate             {}", info.variable_rate);
-    println!("  Peak data rate            {} kbps", info.peak_data_rate);
-    println!("  Number of substreams      {}", info.substreams);
-    println!("  Dolby Atmos               {}", info.is_atmos);
-    println!();
+    outln!("Stream Information");
+    outln!("  Format Sync               {}", info.format_sync);
+    outln!("  Sampling rate             {} Hz", info.sampling_frequency);
+    outln!("  Variable rate             {}", info.variable_rate);
+    outln!("  Peak data rate            {} kbps", info.peak_data_rate);
+    outln!("  Number of substreams      {}", info.substreams);
+    outln!("  Dolby Atmos               {}", info.is_atmos);
+    outln!();
 }
 
 #[derive(Default, Clone)]
@@ -572,7 +574,7 @@ impl PresentationInfo {
 }
 
 fn display_presentation_info(info: &PresentationInfo) {
-    println!("  Presentation {}", info.index);
+    outln!("  Presentation {}", info.index);
 
     display_basic_info(info);
     display_format_info(info);
@@ -587,21 +589,21 @@ fn display_basic_info(info: &PresentationInfo) {
         "channels"
     };
     if let Some(channels) = info.channels {
-        println!("    Number of {entity_type:10}    {channels}");
+        outln!("    Number of {entity_type:10}    {channels}");
     }
 
     if let Some(presentation_type) = &info.presentation_type {
-        println!("    Presentation type       {presentation_type}");
+        outln!("    Presentation type       {presentation_type}");
     }
 }
 
 fn display_format_info(info: &PresentationInfo) {
     if let Some(format) = &info.channel_format {
-        println!("    Channel format          {format}");
+        outln!("    Channel format          {format}");
     }
 
     if let Some(ex) = &info.surround_ex {
-        println!("    Dolby Surround EX       {ex}");
+        outln!("    Dolby Surround EX       {ex}");
     }
 }
 
@@ -618,25 +620,25 @@ fn display_channel_info(info: &PresentationInfo) {
             .map(|c| format!("{c:?}"))
             .collect::<Vec<_>>()
             .join(", ");
-        println!("    {label:20}    {assignments}");
+        outln!("    {label:20}    {assignments}");
     }
 }
 
 fn display_audio_control_info(info: &PresentationInfo) {
     if let Some(control) = info.control {
-        println!("    DRC on by default       {control}");
+        outln!("    DRC on by default       {control}");
     }
 
     if let Some(dialogue_level) = info.dialogue_level {
-        println!("    Dialogue Level          {dialogue_level:>3} dBFS");
+        outln!("    Dialogue Level          {dialogue_level:>3} dBFS");
     }
 
     if let Some(mix_level) = info.mix_level {
-        println!("    Mix Level               {mix_level:>3} dB");
+        outln!("    Mix Level               {mix_level:>3} dB");
     }
 
     if let Some(chan_distribution) = &info.chan_distribution {
-        println!("    Channel distribution    {chan_distribution}");
+        outln!("    Channel distribution    {chan_distribution}");
     }
 }
 

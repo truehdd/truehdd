@@ -19,6 +19,7 @@ mod damf;
 mod exit;
 mod input;
 mod json;
+mod out;
 pub(crate) mod timestamp;
 #[allow(dead_code)]
 mod wav;
