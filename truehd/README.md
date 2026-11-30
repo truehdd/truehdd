@@ -4,8 +4,8 @@ A low-level parser and decoder for Dolby TrueHD audio bitstreams, implemented in
 
 > ⚠️ **Experimental**: 
 > 
-> This crate is intended for internal or research use only.  
-> It is not designed for production or end-user playback systems.
+> This crate is designed for research and development purposes.  
+> It is not intended for production environments or consumer playback systems.
 
 ## Usage
 
