@@ -187,6 +187,8 @@ truehdd verify --json movie.thd
       --json                     在标准输出打印机器可读的结果摘要
       --warp-mode <WARP_MODE>    指定元数据中不存在时的环绕声像延展 (warp) 模式
                                  [可选值: normal, warping, prologiciix, loro]
+      --frame-rate <RATE>        写入 Atmos 母版的时间码帧率 [默认: 24]
+                                 [可选值: 23.976, 24, 25, 29.97, 29.97df, 30]
       --probe-range <PROBE_RANGE>
                                  使用 --bed-conform 时探测 Atmos 元数据的访问单元上限
                                  [默认: 12000]
@@ -299,6 +301,10 @@ Evolution 帧携带保护字，内容为对访问单元及该帧本身计算的�
 - `loro` - 标准（Lo/Ro）
 
 此选项仅在原始 OAMD 元数据缺少声像延展模式信息时生效。如果元数据中已包含声像延展模式，此选项将被忽略。
+
+**时间码帧率：**
+
+`--frame-rate` 设置写入 Atmos 母版 `.atmos` 头文件的时间码帧率：`23.976`、`24`（默认）、`25`、`29.97`、`29.97df` 或 `30`。它只说明母版时间码所用的帧率，不对音频重采样，也不对元数据重新定时。
 
 **使用示例：**
 ```bash

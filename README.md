@@ -188,6 +188,8 @@ Options:
       --json                     Print a machine-readable result summary on stdout
       --warp-mode <WARP_MODE>    Specify warp mode when not present in metadata
                                  [possible values: normal, warping, prologiciix, loro]
+      --frame-rate <RATE>        Timecode frame rate recorded in the Atmos master [default: 24]
+                                 [possible values: 23.976, 24, 25, 29.97, 29.97df, 30]
       --probe-range <PROBE_RANGE>
                                  Access units to probe for Atmos metadata with --bed-conform
                                  [default: 12000]
@@ -300,6 +302,10 @@ The `--warp-mode` option controls how Dolby Atmos content handles downmix render
 - `loro` - Standard (Lo/Ro)
 
 This option only applies when the original OAMD metadata lacks warp mode information. If warp mode is already present in the metadata, this option is ignored.
+
+**Timecode Frame Rate:**
+
+`--frame-rate` sets the timecode frame rate recorded in the `.atmos` header of an Atmos master: `23.976`, `24` (the default), `25`, `29.97`, `29.97df` or `30`. It states what rate the master's timecode is in and nothing else: no audio is resampled and no metadata is retimed.
 
 **Examples:**
 ```bash
