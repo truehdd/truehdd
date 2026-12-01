@@ -190,8 +190,8 @@ truehdd verify --json movie.thd
       --frame-rate <RATE>        写入 Atmos 母版的时间码帧率 [默认: 24]
                                  [可选值: 23.976, 24, 25, 29.97, 29.97df, 30]
       --probe-range <PROBE_RANGE>
-                                 使用 --bed-conform 时探测 Atmos 元数据的访问单元上限
-                                 [默认: 12000]
+                                 使用 --bed-conform 时探测 Atmos 元数据的访问单元上限，
+                                 仅用于主同步未声明对象的流 [默认: 12000]
       --evo-key <KEY>            使用此 HMAC-SHA-256 密钥校验 Evolution 帧保护，
                                  以十六进制或内含十六进制的 @FILE 给出
       --loglevel <LOGLEVEL>      设置日志级别 [默认: info]

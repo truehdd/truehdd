@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt::Display;
 use std::path::Path;
-use truehd::structs::oamd::{ObjectAudioMetadataPayload, SpeakerLabels, Trim};
+use truehd::structs::oamd::{BedAssignment, ObjectAudioMetadataPayload, SpeakerLabels, Trim};
 
 pub const DAMF_VERSION: &str = "0.5.1";
 
@@ -222,6 +222,19 @@ impl BedInstance {
         self.channels.iter().map(|x| x.id as usize).collect()
     }
 
+    /// The channel ids of a bed, in the order object audio metadata lists its channels.
+    pub fn channel_ids(bed: &BedAssignment) -> Vec<usize> {
+        bed.to_index_vec()
+            .into_iter()
+            .map(|i| match i {
+                0..8 => i,
+                8..10 => i + 122,
+                10..12 => i - 2,
+                _ => i + 120,
+            })
+            .collect()
+    }
+
     pub fn with_oamd_payload(oamd: &ObjectAudioMetadataPayload) -> Vec<Self> {
         oamd.program_assignment
             .bed_assignment
@@ -232,14 +245,10 @@ impl BedInstance {
                 channels: bed
                     .to_index_vec()
                     .iter()
-                    .map(|&i| Channel {
+                    .zip(Self::channel_ids(bed))
+                    .map(|(&i, id)| Channel {
                         channel: format!("{:?}", SpeakerLabels::from_u8(i as u8).unwrap()),
-                        id: match i {
-                            0..8 => i,
-                            8..10 => i + 122,
-                            10..12 => i - 2,
-                            _ => i + 120,
-                        } as u32,
+                        id: id as u32,
                     })
                     .collect(),
             })

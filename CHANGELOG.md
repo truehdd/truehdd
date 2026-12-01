@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `--log-format json`, `decode --progress` writes a progress record to the log about twice a second, on a terminal or not and at any log level. It carries the frames, samples and seconds decoded, the sampling rate, and the total frames where they were counted. No command draws a bar over a JSON log any more
 
 ### Changed
+- `decode --bed-conform` lays a segment out around the 7.1.2 bed from its first access unit where the major sync declares the objects, as every Atmos stream seen does. Nothing is held back to probe for metadata there, and `--probe-range` only applies to a stream that does not declare them
 - `decode --progress` writes its progress as log lines when the plain log does not go to a terminal. It used to count the frames first and then show nothing there
 - Dropped the `chrono` build dependency, which RustSec now lists as unmaintained (RUSTSEC-2026-0543), and the fourteen crates only it pulled in. The build date in `--version` reads as before
 - `decode` takes about 10% less time on an Atmos stream. Comes from truehd (#42, by @superuser404notfound)

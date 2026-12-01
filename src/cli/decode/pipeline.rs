@@ -2,6 +2,7 @@ use super::handler::{DecodeHandler, SegmentSummary};
 use super::progress::{Progress, ProgressRecords};
 use crate::cli::command::{AudioFormat, DecodeArgs, FrameRate, WarpMode};
 use crate::cli::evo::{EvoKey, EvoVerifier, hex};
+use crate::damf::BedInstance;
 use crate::input::InputReader;
 use anyhow::{Result, anyhow};
 use crossbeam::channel::{Receiver, Sender, bounded};
@@ -103,6 +104,8 @@ enum ParseMsg {
 enum DecodeMsg {
     // One entry per presentation; substreams are decoded once and shared
     Decoded(Box<[Option<DecodedAccessUnit>; MAX_PRESENTATIONS]>),
+    // The bed a major sync names for the objects it declares, sent when it changes
+    DeclaredBed(Option<Vec<usize>>),
     Fatal(PipelineError),
 }
 
@@ -136,6 +139,7 @@ pub fn run_threaded_pipeline(
         warp_mode: args.warp_mode,
         frame_rate: args.frame_rate,
         probe_range: args.probe_range,
+        declared_bed: None,
         start_time: Instant::now(),
     };
 
@@ -378,10 +382,25 @@ fn run_decoder_thread(
     decoder.set_fail_level(fail_level);
     let mut resyncing = false;
     let mut stream_changed = false;
+    let mut declared_bed = None;
 
     for msg in rx {
         match msg {
             ParseMsg::Au(index, au, changed) => {
+                if let Some(major_sync) = &au.major_sync_info {
+                    let bed = major_sync
+                        .channel_meaning
+                        .extra_channel_meaning()
+                        .filter(|extra| extra.carries_objects())
+                        .map(|extra| BedInstance::channel_ids(&extra.bed_assignment()));
+                    if bed != declared_bed {
+                        declared_bed = bed.clone();
+                        if tx.send(DecodeMsg::DeclaredBed(bed)).is_err() {
+                            return;
+                        }
+                    }
+                }
+
                 // Held until an access unit decodes, since one that fails carries nothing on.
                 stream_changed |= changed;
                 match decoder.decode_presentations(&au, &required_presentations) {
@@ -552,6 +571,7 @@ struct PresentationOutputs {
     warp_mode: Option<WarpMode>,
     frame_rate: Option<FrameRate>,
     probe_range: u64,
+    declared_bed: Option<Vec<usize>>,
     start_time: Instant,
 }
 
@@ -593,6 +613,9 @@ impl PresentationOutputs {
                 self.probe_range,
             );
             handler.start_time = self.start_time;
+            if slot == 3 {
+                handler.set_declared_bed(self.declared_bed.clone());
+            }
             self.handlers[slot] = Some(handler);
         }
 
@@ -704,6 +727,12 @@ fn run_writer_main(
                         time: stream_time,
                     });
                 }
+            }
+            DecodeMsg::DeclaredBed(bed) => {
+                if let Some(handler) = &mut outputs.handlers[3] {
+                    handler.set_declared_bed(bed.clone());
+                }
+                outputs.declared_bed = bed;
             }
             DecodeMsg::Fatal(e) => {
                 outputs.finalize_best_effort();

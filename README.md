@@ -191,7 +191,8 @@ Options:
       --frame-rate <RATE>        Timecode frame rate recorded in the Atmos master [default: 24]
                                  [possible values: 23.976, 24, 25, 29.97, 29.97df, 30]
       --probe-range <PROBE_RANGE>
-                                 Access units to probe for Atmos metadata with --bed-conform
+                                 Access units to probe for Atmos metadata with --bed-conform,
+                                 where the major sync does not declare the objects
                                  [default: 12000]
       --evo-key <KEY>            Verify Evolution frame protection with this HMAC-SHA-256 key,
                                  given as hex or as @FILE holding hex

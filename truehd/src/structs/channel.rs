@@ -11,6 +11,7 @@ use crate::log_or_err;
 use crate::process::decode::DecoderState;
 use crate::process::parse::ParserState;
 use crate::structs::filter::{CoeffType, FilterCoeffs};
+use crate::structs::oamd::BedAssignment;
 use crate::structs::restart_header::GuardsField;
 use crate::structs::sync::MAJOR_SYNC_FBB;
 use crate::utils::bitstream_io::BsIoSliceReader;
@@ -37,6 +38,29 @@ pub struct ExtraChannelMeaning {
 }
 
 impl ExtraChannelMeaning {
+    /// Whether the 16-channel presentation carries dynamic objects, which come with
+    /// object audio metadata.
+    pub fn carries_objects(&self) -> bool {
+        self.dyn_object_only || self.sixteench_content_description & 4 != 0
+    }
+
+    /// The bed of the 16-channel presentation, as object audio metadata names it.
+    pub fn bed_assignment(&self) -> BedAssignment {
+        if self.dyn_object_only {
+            if self.lfe_present {
+                BedAssignment::with_lfe_only()
+            } else {
+                BedAssignment::default()
+            }
+        } else if self.sixteench_content_description & 1 == 0 {
+            BedAssignment::default()
+        } else if self.lfe_only {
+            BedAssignment::with_lfe_only()
+        } else {
+            BedAssignment::from_std(self.sixteench_channel_assignment)
+        }
+    }
+
     fn read(state: &mut ParserState, reader: &mut BsIoSliceReader) -> Result<Self> {
         let mut end_pos = reader.position()?;
 

@@ -32,6 +32,10 @@ pub struct DecodeHandler {
     has_atmos: bool,
     prev_events: Vec<Event>,
     bed_indices: Option<Vec<usize>>,
+    /// The bed the stream's major sync names for its objects, when it declares any.
+    declared_bed: Option<Vec<usize>>,
+    /// Whether the open segment took its layout from `declared_bed`.
+    laid_out_as_declared: bool,
     pub(crate) decoded_frames: u64,
     pub total_samples: u64,
     pub final_sample_rate: u32,
@@ -222,6 +226,8 @@ impl DecodeHandler {
             has_atmos: false,
             prev_events: Vec::new(),
             bed_indices: None,
+            declared_bed: None,
+            laid_out_as_declared: false,
             decoded_frames: 0,
             total_samples: 0,
             final_sample_rate: 48000,
@@ -272,6 +278,17 @@ impl DecodeHandler {
             self.buffered_channel_count = decoded.channel_count;
             self.buffered_sample_rate = decoded.sampling_frequency;
             self.buffered_channel_labels = decoded.channel_labels.clone();
+
+            // A stream that declares its objects names their bed with them, so the
+            // segment is laid out from its first access unit and nothing is probed.
+            if self.atmos_probing
+                && let Some(bed) = self.declared_bed.clone()
+            {
+                self.bed_indices = Some(bed);
+                self.build_bed_conformance_cache(decoded.channel_count);
+                self.atmos_probing = false;
+                self.laid_out_as_declared = true;
+            }
         }
 
         // Reset frame processing flag for new frame
@@ -290,13 +307,20 @@ impl DecodeHandler {
                     .map(|bed| bed.to_index_vec());
 
                 if self.bed_conform {
-                    if self.effective_channel_count.is_none() {
-                        self.build_bed_conformance_cache(decoded.channel_count);
-                    } else {
-                        warn!(
+                    let bed = self.bed_indices.as_deref().unwrap_or(EMPTY_BED_INDICES);
+                    match &self.cached_bed_indices {
+                        Some(laid_out) if laid_out != bed => warn!(
+                            "Object audio metadata names another bed than the major sync, which this segment's audio follows"
+                        ),
+                        Some(_) => {}
+                        None if self.effective_channel_count.is_none() => {
+                            self.build_bed_conformance_cache(decoded.channel_count);
+                        }
+                        None if !self.laid_out_as_declared => warn!(
                             "Object audio metadata arrived after the {} access unit(s) probed for it, so this segment keeps its decoded bed. Raise --probe-range to conform it",
                             self.atmos_probe_range
-                        );
+                        ),
+                        None => {}
                     }
                 }
 
@@ -389,10 +413,9 @@ impl DecodeHandler {
         self.prev_events.clear();
 
         // Reset Atmos state for new segment
-        if self.has_atmos {
-            self.has_atmos = false;
-            self.bed_indices = None;
-        }
+        self.has_atmos = false;
+        self.bed_indices = None;
+        self.laid_out_as_declared = false;
 
         // Reset buffering state for new segment
         self.atmos_probe_buffer.clear();
@@ -570,7 +593,7 @@ impl DecodeHandler {
     }
 
     fn get_channel_info(&self, original_count: usize) -> ChannelInfo {
-        if self.has_atmos {
+        if self.has_atmos || self.conforms_bed() {
             let bed_indices = self.bed_indices.as_deref().unwrap_or(EMPTY_BED_INDICES);
             ChannelInfo::for_atmos(original_count, bed_indices, self.conforms_bed())
         } else {
@@ -589,7 +612,7 @@ impl DecodeHandler {
     }
 
     fn build_bed_conformance_cache(&mut self, original_channel_count: usize) {
-        if self.bed_conform && self.has_atmos && self.cached_bed_indices.is_none() {
+        if self.bed_conform && self.cached_bed_indices.is_none() {
             let bed_indices = self
                 .bed_indices
                 .as_deref()
@@ -909,6 +932,11 @@ impl DecodeHandler {
         }
     }
 
+    /// Takes the bed the major sync names, for the segments that start from here on.
+    pub(crate) fn set_declared_bed(&mut self, bed: Option<Vec<usize>>) {
+        self.declared_bed = bed;
+    }
+
     /// Files written for this presentation, in creation order.
     pub(crate) fn produced_files(&self) -> &[PathBuf] {
         &self.produced_files
@@ -932,6 +960,11 @@ impl DecodeHandler {
     pub(crate) fn finalize(&mut self) -> Result<()> {
         if self.metadata_only && !self.has_atmos && self.decoded_frames > 0 {
             warn!("No object audio metadata in this presentation, nothing written");
+        }
+        if self.conforms_bed() && !self.has_atmos {
+            warn!(
+                "The major sync declares objects but no object audio metadata arrived, so this segment's audio is laid out around a 7.1.2 bed without a master to describe it"
+            );
         }
 
         if self.atmos_probing && !self.atmos_probe_buffer.is_empty() {
@@ -1114,6 +1147,36 @@ mod tests {
         handler.build_bed_conformance_cache(8);
 
         assert!(!handler.conforms_bed());
+    }
+
+    /// The metadata of the first access units is withheld, as in a stream where it
+    /// first arrives after the probe range.
+    #[test]
+    fn a_declared_bed_is_laid_out_before_any_metadata_arrives() {
+        use truehd::process::stream::StreamDecoder;
+
+        let mut handler = DecodeHandler::new(None, AudioFormat::Caf, true, false, None, None, 1);
+        handler.set_declared_bed(Some(vec![3]));
+
+        let frames = StreamDecoder::for_presentation(3)
+            .unwrap()
+            .push_bytes(include_bytes!(
+                "../../../truehd/tests/assets/fba_atmos_obj.mlp"
+            ))
+            .unwrap();
+        for (index, frame) in frames.iter().enumerate() {
+            for presentation in frame.presentations.iter() {
+                let mut decoded = presentation.decoded.clone();
+                if index < 4 {
+                    decoded.oamd.clear();
+                }
+                handler
+                    .handle_decoded_frame(decoded, 0.0, &None, Instant::now())
+                    .unwrap();
+            }
+        }
+
+        assert_eq!(handler.channel_count(), Some(TARGET_BED_CHANNELS + 15));
     }
 
     #[test]

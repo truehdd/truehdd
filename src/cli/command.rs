@@ -320,7 +320,8 @@ pub struct DecodeArgs {
     #[arg(long, value_enum, value_name = "RATE")]
     pub frame_rate: Option<FrameRate>,
 
-    /// Access units to probe for Atmos metadata with --bed-conform (12000 is about 10s at 48 kHz)
+    /// Access units to probe for Atmos metadata with --bed-conform, where the major sync
+    /// does not declare the objects (12000 is about 10s at 48 kHz)
     #[arg(long, default_value_t = 12000)]
     pub probe_range: u64,
 
