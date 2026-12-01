@@ -450,6 +450,36 @@ pub enum ChannelLabel {
 }
 
 impl ChannelLabel {
+    /// The label as written in channel lists, such as `"Ls"`.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::L => "L",
+            Self::R => "R",
+            Self::C => "C",
+            Self::LFE => "LFE",
+            Self::Ls => "Ls",
+            Self::Rs => "Rs",
+            Self::Tfl => "Tfl",
+            Self::Tfr => "Tfr",
+            Self::Tsl => "Tsl",
+            Self::Tsr => "Tsr",
+            Self::Tbl => "Tbl",
+            Self::Tbr => "Tbr",
+            Self::Lsc => "Lsc",
+            Self::Rsc => "Rsc",
+            Self::Lb => "Lb",
+            Self::Rb => "Rb",
+            Self::Cb => "Cb",
+            Self::Tc => "Tc",
+            Self::Lsd => "Lsd",
+            Self::Rsd => "Rsd",
+            Self::Lw => "Lw",
+            Self::Rw => "Rw",
+            Self::Tfc => "Tfc",
+            Self::LFE2 => "LFE2",
+        }
+    }
+
     pub fn from_sixch_channel(sixch_channel_assignment: u8) -> Result<Vec<Self>> {
         let mut labels = Vec::new();
 

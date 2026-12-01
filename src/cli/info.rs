@@ -8,13 +8,13 @@ use crate::input::InputReader;
 use crate::out::outln;
 use crate::timestamp::time_str;
 use truehd::process::{
-    PresentationMap, PresentationType,
+    PresentationType,
+    describe::{PresentationDescription, StreamDescription},
     extract::{Extractor, Frame},
     parse::Parser,
 };
 use truehd::structs::access_unit::AccessUnit;
-use truehd::structs::channel::{ChannelGroup, ChannelLabel, FbaChannelMeaning};
-use truehd::structs::sync::{FormatInfo, MAJOR_SYNC_FBA, MAJOR_SYNC_FBB};
+use truehd::structs::sync::{MAJOR_SYNC_FBA, MAJOR_SYNC_FBB};
 use truehd::utils::errors::ExtractError;
 
 /// How far a quick run reads: ten seconds, an access unit being 1/1200 s at every rate.
@@ -66,52 +66,50 @@ struct Report {
 struct Segment {
     start_frame: usize,
     frames: usize,
-    samples_per_au: usize,
-    stream: StreamInfo,
-    presentations: Vec<PresentationInfo>,
+    stream: StreamDescription,
 }
 
 impl Segment {
     fn describe(start_frame: usize, access_unit: &AccessUnit) -> Result<Option<Self>> {
-        let Some(major_sync) = &access_unit.major_sync_info else {
-            return Ok(None);
-        };
-
-        Ok(Some(Self {
-            start_frame,
-            frames: 0,
-            samples_per_au: major_sync.format_info.samples_per_au()?,
-            stream: StreamInfo::from_major_sync(major_sync)?,
-            presentations: PresentationBuilder::new(major_sync, access_unit)
-                .build_all_presentations(),
-        }))
+        Ok(
+            StreamDescription::from_access_unit(access_unit)?.map(|stream| Self {
+                start_frame,
+                frames: 0,
+                stream,
+            }),
+        )
     }
 
     /// What `decode` splits its output on: the layout fields of the major sync, the
     /// sampling rate and each presentation's channel count.
     fn layout(&self) -> impl PartialEq + '_ {
         (
-            &self.stream.format_sync,
+            self.stream.format_sync,
             self.stream.sampling_frequency,
             self.stream.substreams,
             self.stream.substream_info,
             self.stream.extended_substream_info,
-            self.presentations
+            self.stream
+                .presentations
                 .iter()
                 .map(|p| p.channels)
                 .collect::<Vec<_>>(),
         )
     }
 
+    fn samples(&self) -> usize {
+        self.frames * self.stream.samples_per_access_unit
+    }
+
     fn seconds(&self) -> f64 {
-        (self.frames * self.samples_per_au) as f64 / self.stream.sampling_frequency as f64
+        self.samples() as f64 / self.stream.sampling_frequency as f64
     }
 
     fn print(&self) {
         display_stream_info(&self.stream);
 
         outln!("Presentation Information");
-        for presentation in &self.presentations {
+        for presentation in &self.stream.presentations {
             display_presentation_info(presentation);
         }
         outln!();
@@ -172,14 +170,14 @@ impl Report {
                     "startFrame": segment.start_frame,
                     "startTime": start_time,
                     "frames": segment.frames,
-                    "samples": segment.frames * segment.samples_per_au,
-                    "formatSync": segment.stream.format_name,
+                    "samples": segment.samples(),
+                    "formatSync": format_name(segment.stream.format_sync),
                     "sampleRate": segment.stream.sampling_frequency,
                     "variableRate": segment.stream.variable_rate,
                     "peakDataRate": segment.stream.peak_data_rate,
                     "substreams": segment.stream.substreams,
-                    "atmos": segment.stream.is_atmos,
-                    "presentations": segment.presentations.iter().map(PresentationInfo::to_json).collect::<Vec<_>>(),
+                    "atmos": segment.stream.has_object_presentation,
+                    "presentations": segment.stream.presentations.iter().map(presentation_json).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -434,166 +432,66 @@ impl AnalysisContext {
     }
 }
 
-struct StreamInfo {
-    format_name: &'static str,
-    format_sync: String,
-    sampling_frequency: u32,
-    variable_rate: bool,
-    peak_data_rate: u32,
-    substreams: usize,
-    substream_info: u8,
-    extended_substream_info: u8,
-    is_atmos: bool,
-}
-
-impl StreamInfo {
-    fn from_major_sync(major_sync: &truehd::structs::sync::MajorSyncInfo) -> Result<Self> {
-        let format_name = match major_sync.format_sync {
-            MAJOR_SYNC_FBA => "FBA",
-            MAJOR_SYNC_FBB => "FBB",
-            _ => "unknown",
-        };
-
-        Ok(Self {
-            format_name,
-            format_sync: format!("{format_name} ({:08X})", major_sync.format_sync),
-            sampling_frequency: major_sync.format_info.sampling_frequency_1()?,
-            variable_rate: major_sync.variable_rate,
-            peak_data_rate: (major_sync.peak_data_rate as u32
-                * major_sync.format_info.sampling_frequency_1()?)
-                / 16000,
-            substreams: major_sync.substreams,
-            substream_info: major_sync.substream_info,
-            extended_substream_info: major_sync.extended_substream_info,
-            // Bit 7 of substream_info selects the object presentation in FBA; in FBB the
-            // upper nibble carries nothing.
-            is_atmos: major_sync.format_sync != MAJOR_SYNC_FBB
-                && major_sync.substream_info >> 7 != 0,
-        })
+fn format_name(format_sync: u32) -> &'static str {
+    match format_sync {
+        MAJOR_SYNC_FBA => "FBA",
+        MAJOR_SYNC_FBB => "FBB",
+        _ => "unknown",
     }
 }
 
-fn display_stream_info(info: &StreamInfo) {
+fn display_stream_info(info: &StreamDescription) {
     outln!("Stream Information");
-    outln!("  Format Sync               {}", info.format_sync);
+    outln!(
+        "  Format Sync               {} ({:08X})",
+        format_name(info.format_sync),
+        info.format_sync
+    );
     outln!("  Sampling rate             {} Hz", info.sampling_frequency);
     outln!("  Variable rate             {}", info.variable_rate);
     outln!("  Peak data rate            {} kbps", info.peak_data_rate);
     outln!("  Number of substreams      {}", info.substreams);
-    outln!("  Dolby Atmos               {}", info.is_atmos);
+    outln!(
+        "  Dolby Atmos               {}",
+        info.has_object_presentation
+    );
     outln!();
 }
 
-#[derive(Default, Clone)]
-struct PresentationInfo {
-    index: usize,
-    // Absent when the substream opens without a restart header to state it.
-    channels: Option<u8>,
-    presentation_type: Option<PresentationType>,
-    channel_format: Option<String>,
-    surround_ex: Option<String>,
-    assignments: Vec<ChannelLabel>,
-    control: Option<bool>,
-    // Absent for a syntax whose channel_meaning carries no per-presentation levels.
-    dialogue_level: Option<i8>,
-    mix_level: Option<u8>,
-    // 16ch
-    chan_distribution: Option<bool>,
+fn presentation_json(info: &PresentationDescription) -> serde_json::Value {
+    let (kind, of) = match info.presentation_type {
+        PresentationType::CopyOf(of) => ("copy", Some(of)),
+        PresentationType::DownmixOf(of) => ("downmix", Some(of)),
+        PresentationType::Independent => ("independent", None),
+        PresentationType::Invalid => ("invalid", None),
+    };
+    let labels: Vec<_> = info.channel_assignment.iter().map(|c| c.as_str()).collect();
+
+    let mut json = serde_json::json!({
+        "index": info.index,
+        "channels": info.channels,
+        "type": kind,
+        "of": of,
+        "channelFormat": info.channel_format.map(|format| format.to_string()),
+        "surroundEx": info.surround_ex.map(|ex| ex.to_string()),
+        "drcDefault": info.drc_default,
+        "dialogueLevel": info.dialogue_level,
+        "mixLevel": info.mix_level,
+        "channelDistribution": info.channel_distribution,
+    });
+    // The object presentation's labels are those of its bed, not of all it carries.
+    let key = if info.index == 3 {
+        "bedConfiguration"
+    } else {
+        "channelAssignment"
+    };
+    json[key] = labels.into();
+    json
 }
 
-// Bit 0 is L/R and bit 3 is Ls/Rs in both the 6ch and 8ch decoder channel assignment.
-const ASSIGNMENT_LR: u8 = 1;
-const ASSIGNMENT_LS_RS: u8 = 1 << 3;
-// The 8ch surrounds besides Ls/Rs: Lb/Rb (bit 6), Cb (bit 7) and Lsd/Rsd (bit 9).
-const EIGHTCH_ASSIGNMENT_OTHER_SURROUNDS: u16 = 1 << 6 | 1 << 7 | 1 << 9;
-
-impl PresentationInfo {
-    fn read_sixch_modifier(&mut self, format_info: &FormatInfo) {
-        let assignment = format_info.sixch_decoder_channel_assignment;
-        self.read_multichannel_modifier(
-            format_info.sixch_decoder_channel_modifier,
-            assignment == ASSIGNMENT_LR,
-            assignment & ASSIGNMENT_LS_RS != 0,
-        );
-    }
-
-    fn read_eightch_modifier(&mut self, format_info: &FormatInfo) {
-        let assignment = format_info.eightch_decoder_channel_assignment;
-        self.read_multichannel_modifier(
-            format_info.eightch_decoder_channel_modifier,
-            assignment == ASSIGNMENT_LR as u16,
-            assignment & ASSIGNMENT_LS_RS as u16 != 0
-                && assignment & EIGHTCH_ASSIGNMENT_OTHER_SURROUNDS == 0,
-        );
-    }
-
-    /// A 6ch or 8ch decoder channel modifier is the channel format of a two-channel
-    /// presentation, the Surround EX flag of one whose surrounds are Ls/Rs, and otherwise
-    /// carries nothing.
-    fn read_multichannel_modifier(&mut self, modifier: u8, two_channel: bool, surround_ex: bool) {
-        if two_channel {
-            self.channel_format = Some(
-                ChannelGroup::from_multichannel_modifier(modifier)
-                    .map_or_else(|| "Reserved".to_string(), |format| format.to_string()),
-            );
-        } else if surround_ex {
-            self.surround_ex = Some(
-                match modifier {
-                    0 => "Not indicated",
-                    1 => "Not encoded",
-                    2 => "Encoded",
-                    _ => "Reserved",
-                }
-                .to_string(),
-            );
-        }
-    }
-}
-
-impl PresentationInfo {
-    fn to_json(&self) -> serde_json::Value {
-        let (kind, of) = match self.presentation_type {
-            Some(PresentationType::CopyOf(of)) => (Some("copy"), Some(of)),
-            Some(PresentationType::DownmixOf(of)) => (Some("downmix"), Some(of)),
-            Some(PresentationType::Independent) => (Some("independent"), None),
-            Some(PresentationType::Invalid) => (Some("invalid"), None),
-            None => (None, None),
-        };
-        let labels: Vec<_> = self.assignments.iter().map(|c| format!("{c:?}")).collect();
-
-        let mut json = serde_json::json!({
-            "index": self.index,
-            "channels": self.channels,
-            "type": kind,
-            "of": of,
-            "channelFormat": self.channel_format,
-            "surroundEx": self.surround_ex,
-            "drcDefault": self.control,
-            "dialogueLevel": self.dialogue_level,
-            "mixLevel": self.mix_level,
-            "channelDistribution": self.chan_distribution,
-        });
-        // The object presentation's labels are those of its bed, not of all it carries.
-        let key = if self.index == 3 {
-            "bedConfiguration"
-        } else {
-            "channelAssignment"
-        };
-        json[key] = labels.into();
-        json
-    }
-}
-
-fn display_presentation_info(info: &PresentationInfo) {
+fn display_presentation_info(info: &PresentationDescription) {
     outln!("  Presentation {}", info.index);
 
-    display_basic_info(info);
-    display_format_info(info);
-    display_channel_info(info);
-    display_audio_control_info(info);
-}
-
-fn display_basic_info(info: &PresentationInfo) {
     let entity_type = if info.index == 3 {
         "elements"
     } else {
@@ -602,253 +500,41 @@ fn display_basic_info(info: &PresentationInfo) {
     if let Some(channels) = info.channels {
         outln!("    Number of {entity_type:10}    {channels}");
     }
+    outln!("    Presentation type       {}", info.presentation_type);
 
-    if let Some(presentation_type) = &info.presentation_type {
-        outln!("    Presentation type       {presentation_type}");
-    }
-}
-
-fn display_format_info(info: &PresentationInfo) {
     if let Some(format) = &info.channel_format {
         outln!("    Channel format          {format}");
     }
-
     if let Some(ex) = &info.surround_ex {
         outln!("    Dolby Surround EX       {ex}");
     }
-}
 
-fn display_channel_info(info: &PresentationInfo) {
-    if !info.assignments.is_empty() {
+    if !info.channel_assignment.is_empty() {
         let label = if info.index == 3 {
             "Bed configuration "
         } else {
             "Channel assignment"
         };
         let assignments = info
-            .assignments
+            .channel_assignment
             .iter()
-            .map(|c| format!("{c:?}"))
+            .map(|c| c.as_str())
             .collect::<Vec<_>>()
             .join(", ");
         outln!("    {label:20}    {assignments}");
     }
-}
 
-fn display_audio_control_info(info: &PresentationInfo) {
-    if let Some(control) = info.control {
+    if let Some(control) = info.drc_default {
         outln!("    DRC on by default       {control}");
     }
-
     if let Some(dialogue_level) = info.dialogue_level {
         outln!("    Dialogue Level          {dialogue_level:>3} dBFS");
     }
-
     if let Some(mix_level) = info.mix_level {
         outln!("    Mix Level               {mix_level:>3} dB");
     }
-
-    if let Some(chan_distribution) = &info.chan_distribution {
+    if let Some(chan_distribution) = &info.channel_distribution {
         outln!("    Channel distribution    {chan_distribution}");
-    }
-}
-
-struct PresentationBuilder<'a> {
-    major_sync: &'a truehd::structs::sync::MajorSyncInfo,
-    access_unit: &'a AccessUnit,
-    presentation_map: PresentationMap,
-}
-
-impl<'a> PresentationBuilder<'a> {
-    fn new(
-        major_sync: &'a truehd::structs::sync::MajorSyncInfo,
-        access_unit: &'a AccessUnit,
-    ) -> Self {
-        let presentation_map = PresentationMap::for_format_sync(
-            major_sync.format_sync,
-            major_sync.substream_info,
-            major_sync.extended_substream_info,
-        );
-
-        Self {
-            major_sync,
-            access_unit,
-            presentation_map,
-        }
-    }
-
-    fn build_all_presentations(&self) -> Vec<PresentationInfo> {
-        if self.major_sync.format_sync == MAJOR_SYNC_FBB {
-            return self.build_fbb_presentations();
-        }
-
-        (0..self.major_sync.substreams.max(3))
-            .map(|index| {
-                // The channels are those of the substream the presentation ends at,
-                // which a copy shares with the presentation it copies. The rest is the
-                // presentation's own, as its decoder reads it.
-                let presentation = match self.presentation_map.top_substream(index) {
-                    Some(substream) => self.build_presentation(index, substream),
-                    None => PresentationInfo::default(),
-                };
-
-                self.finalize_presentation(presentation, index)
-            })
-            .collect()
-    }
-
-    /// FBB declares one presentation, or two when substream 1 is also to be decoded.
-    ///
-    /// None of the FBA per-presentation metadata (channel modifiers, dialogue norm, mix
-    /// level, Surround EX) exists in this syntax, so a presentation is just its channel
-    /// count and where it sits in the map.
-    fn build_fbb_presentations(&self) -> Vec<PresentationInfo> {
-        let declared = if self.major_sync.substream_info & 8 != 0 {
-            2
-        } else {
-            1
-        };
-
-        (0..declared.min(self.major_sync.substreams))
-            .map(|index| {
-                let presentation = PresentationInfo {
-                    channels: self.channels_of_substream(index),
-                    // FBB carries no per-presentation channel assignment, so the order
-                    // comes from the stream's arrangement, the same way the decoder
-                    // takes it. Absent when the arrangement does not cover the
-                    // presentation, so nothing is claimed about it.
-                    assignments: self
-                        .access_unit
-                        .get_channel_labels(index)
-                        .unwrap_or_default(),
-                    ..Default::default()
-                };
-
-                self.finalize_presentation(presentation, index)
-            })
-            .collect()
-    }
-
-    fn channels_of_substream(&self, index: usize) -> Option<u8> {
-        let restart_header = self
-            .access_unit
-            .substream_segment
-            .get(index)?
-            .block
-            .first()?
-            .restart_header
-            .as_ref()?;
-        Some(restart_header.max_matrix_chan + 1)
-    }
-
-    fn build_presentation(&self, index: usize, substream: usize) -> PresentationInfo {
-        let mut presentation = PresentationInfo {
-            channels: self.channels_of_substream(substream),
-            ..Default::default()
-        };
-
-        match index {
-            0 => self.configure_twoch_presentation(&mut presentation),
-            1 => self.configure_sixch_presentation(&mut presentation),
-            2 => self.configure_eightch_presentation(&mut presentation),
-            3 => self.configure_sixteench_presentation(&mut presentation),
-            _ => unreachable!(),
-        }
-
-        presentation
-    }
-
-    /// The per-presentation metadata below is the FBA `channel_meaning`, which an FBB
-    /// stream does not carry; those presentations are built by
-    /// [`build_fbb_presentations`](Self::build_fbb_presentations) instead.
-    fn fba_channel_meaning(&self) -> &FbaChannelMeaning {
-        self.major_sync
-            .channel_meaning
-            .fba()
-            .expect("an FBA major sync carries the FBA channel_meaning")
-    }
-
-    fn configure_twoch_presentation(&self, presentation: &mut PresentationInfo) {
-        let format_info = &self.major_sync.format_info;
-        let channel_meaning = self.fba_channel_meaning();
-
-        presentation.channel_format = Some(
-            ChannelGroup::from_modifier(format_info.twoch_decoder_channel_modifier)
-                .unwrap()
-                .to_string(),
-        );
-        presentation.control = Some(channel_meaning.twoch_control_enabled);
-        presentation.dialogue_level = Some(-(channel_meaning.twoch_dialogue_norm as i8));
-        presentation.mix_level = Some(channel_meaning.twoch_mix_level + 70);
-    }
-
-    fn configure_sixch_presentation(&self, presentation: &mut PresentationInfo) {
-        let format_info = &self.major_sync.format_info;
-        let channel_meaning = self.fba_channel_meaning();
-
-        presentation.read_sixch_modifier(format_info);
-
-        presentation.assignments =
-            ChannelLabel::from_sixch_channel(format_info.sixch_decoder_channel_assignment).unwrap();
-        presentation.control = Some(channel_meaning.sixch_control_enabled);
-        presentation.dialogue_level = Some(-(channel_meaning.sixch_dialogue_norm as i8));
-        presentation.mix_level = Some(channel_meaning.sixch_mix_level + 70);
-    }
-
-    fn configure_eightch_presentation(&self, presentation: &mut PresentationInfo) {
-        let format_info = &self.major_sync.format_info;
-        let channel_meaning = self.fba_channel_meaning();
-
-        presentation.read_eightch_modifier(format_info);
-
-        presentation.assignments = ChannelLabel::from_eightch_channel(
-            format_info.eightch_decoder_channel_assignment,
-            self.major_sync.flags,
-        )
-        .unwrap();
-        presentation.control = Some(channel_meaning.eightch_control_enabled);
-        presentation.dialogue_level = Some(-(channel_meaning.eightch_dialogue_norm as i8));
-        presentation.mix_level = Some(channel_meaning.eightch_mix_level + 70);
-    }
-
-    fn configure_sixteench_presentation(&self, presentation: &mut PresentationInfo) {
-        // The object presentation reports levels even when the block that carries them is
-        // absent, in which case they are the neutral pair.
-        presentation.dialogue_level = Some(0);
-        presentation.mix_level = Some(70);
-
-        let Some(extra) = self.major_sync.channel_meaning.extra_channel_meaning() else {
-            return;
-        };
-
-        presentation.dialogue_level = Some(-(extra.sixteench_dialogue_norm as i8));
-        presentation.mix_level = Some(extra.sixteench_mix_level + 70);
-
-        if extra.dyn_object_only && extra.lfe_present {
-            presentation.assignments = vec![ChannelLabel::LFE];
-        } else {
-            let desc = extra.sixteench_content_description;
-
-            if desc & 1 != 0 {
-                presentation.chan_distribution = Some(extra.chan_distribute);
-                if !extra.lfe_only {
-                    presentation.assignments =
-                        ChannelLabel::from_sixteenth_channel(extra.sixteench_channel_assignment)
-                            .unwrap();
-                }
-            }
-        }
-    }
-
-    fn finalize_presentation(
-        &self,
-        mut presentation: PresentationInfo,
-        index: usize,
-    ) -> PresentationInfo {
-        presentation.index = index;
-        presentation.presentation_type =
-            Some(self.presentation_map.presentation_type_by_index(index));
-        presentation
     }
 }
 
@@ -856,8 +542,6 @@ impl<'a> PresentationBuilder<'a> {
 mod tests {
     use super::*;
     use clap::Parser as _;
-    use truehd::structs::block::Block;
-    use truehd::structs::restart_header::RestartHeader;
 
     fn analyze(data: &[u8], limit: Option<usize>) -> Report {
         let dir = tempfile::tempdir().unwrap();
@@ -894,70 +578,8 @@ mod tests {
         let starts: Vec<_> = report
             .segments
             .iter()
-            .map(|s| (s.start_frame, s.stream.is_atmos))
+            .map(|s| (s.start_frame, s.stream.has_object_presentation))
             .collect();
         assert_eq!(starts, [(0, false), (152, true)]);
-    }
-
-    #[test]
-    fn a_substream_without_a_restart_header_has_no_channel_count() {
-        let major_sync = truehd::structs::sync::MajorSyncInfo {
-            format_sync: MAJOR_SYNC_FBA,
-            substreams: 1,
-            ..Default::default()
-        };
-        let access_unit = AccessUnit::default();
-
-        let presentations =
-            PresentationBuilder::new(&major_sync, &access_unit).build_all_presentations();
-
-        assert_eq!(presentations[0].channels, None);
-    }
-
-    /// With `substream_info` 0x1C the six-channel presentation takes both substreams
-    /// and the eight-channel one is the two-channel presentation again.
-    #[test]
-    fn a_copy_has_the_channel_count_of_the_presentation_it_copies() {
-        let major_sync = truehd::structs::sync::MajorSyncInfo {
-            format_sync: MAJOR_SYNC_FBA,
-            substreams: 2,
-            substream_info: 0x1C,
-            ..Default::default()
-        };
-        let mut access_unit = AccessUnit::default();
-        for (substream, max_matrix_chan) in [(0, 1), (1, 5)] {
-            access_unit.substream_segment[substream].block = vec![Block {
-                restart_header: Some(RestartHeader {
-                    max_matrix_chan,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }];
-        }
-
-        let presentations =
-            PresentationBuilder::new(&major_sync, &access_unit).build_all_presentations();
-
-        assert_eq!(presentations[2].channels, Some(2));
-    }
-
-    #[test]
-    fn presentations_report_their_own_channel_modifier() {
-        let format_info = FormatInfo {
-            twoch_decoder_channel_modifier: 0,
-            sixch_decoder_channel_modifier: 3,
-            sixch_decoder_channel_assignment: 1,
-            eightch_decoder_channel_modifier: 2,
-            eightch_decoder_channel_assignment: 1,
-            ..Default::default()
-        };
-
-        let mut sixch = PresentationInfo::default();
-        sixch.read_sixch_modifier(&format_info);
-        let mut eightch = PresentationInfo::default();
-        eightch.read_eightch_modifier(&format_info);
-
-        assert_eq!(sixch.channel_format.as_deref(), Some("Reserved"));
-        assert_eq!(eightch.channel_format.as_deref(), Some("Lbin/Rbin"));
     }
 }

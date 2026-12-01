@@ -55,6 +55,19 @@ On damaged input, `Parser::reset_for_next_major_sync` and
 at the next major sync. Call both at the same point in the frame sequence, or
 the two stages will disagree about the stream.
 
+`process::describe::StreamDescription` says what a stream is without decoding
+it: the format and, for each presentation, its channels, layout and levels.
+`from_bytes` reads it from the first bytes of a stream:
+
+```rust,no_run
+use truehd::process::describe::StreamDescription;
+
+fn atmos(head: &[u8]) -> Result<bool, Box<dyn std::error::Error>> {
+    Ok(StreamDescription::from_bytes(head)?
+        .is_some_and(|stream| stream.has_object_presentation))
+}
+```
+
 ## Development Status
 
 

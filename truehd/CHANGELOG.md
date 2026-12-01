@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `process::describe::StreamDescription` says what a stream is without decoding it: the format and, for each presentation, its channels, layout, levels and type, as typed values. It is built from an access unit that carries a major sync, or by `from_bytes` from the first bytes of a stream
+- `ChannelLabel::as_str` gives the name of a label
 - `ChannelGroup::from_multichannel_modifier` reads the 6ch and 8ch decoder channel modifiers, where 3 is reserved and not mono as in the 2ch field. `from_modifier` remains the reader for the 2ch field
 - `AccessUnit::has_invalid_branch` and `DecoderState::has_invalid_branch` mark the access unit where the stream restarts: at a branch the buffer-model conditions reject (#37), or where `substream_info` changes
 - `PresentationMap::top_substream` and `presentation_topped_by` relate a presentation to the substream it ends at
