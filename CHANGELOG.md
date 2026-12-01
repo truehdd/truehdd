@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
 ### Added
 - The `NOTICE` also credits the `oamd` crate, whose code truehd now takes from it.
 - `info --quick` reads the first ten seconds of a stream and stops, so a film on a slow or network drive is described at once. It still detects a trim, and leaves out the duration, size and average data rate, which need the whole stream

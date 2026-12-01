@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-02
+
 ### Added
 - `process::describe::StreamDescription` says what a stream is without decoding it: the format and, for each presentation, its channels, layout, levels and type, as typed values. It is built from an access unit that carries a major sync, or by `from_bytes` from the first bytes of a stream
 - `ChannelLabel::as_str` gives the name of a label
