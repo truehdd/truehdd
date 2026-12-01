@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `info --json` prints the description as one JSON object on stdout: the stream's format, the trim, and each presentation's channels, channel assignment or bed configuration, dialogue level and mix level
 - `info` describes a stream that changes its layout part way through as one segment for each layout, with the access unit and the time each starts at. It used to describe the first layout only
 - `decode --json` lists the segments of each presentation: where each starts in the stream, its length, its channels with the bed channels and objects among them, and its files
+- With `--log-format json`, every warning and error record carries a `code` that stays the same when its message is reworded. A conformance check is logged under the rule id `verify` reports, and the README lists the other codes. A frame lost to an error also names the check that failed, in `rule`
+- With `--log-format json`, the error a command ends with is the last record of the log, with a code, at any log level. It used to be a plain `Error:` line there
 - With `--log-format json`, `decode --progress` writes a progress record to the log about twice a second, on a terminal or not and at any log level. It carries the frames, samples and seconds decoded, the sampling rate, and the total frames where they were counted. No command draws a bar over a JSON log any more
 
 ### Changed

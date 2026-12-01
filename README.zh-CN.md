@@ -293,6 +293,33 @@ Evolution 帧携带保护字，内容为对访问单元及该帧本身计算的�
 
 解析或解码失败的帧会被报告，解码将从下一个主同步处恢复，而不会中止。解码开始后，以此方式丢失的帧会以静音写出，因此后续音频保持同步。若希望在首次出现问题时立即失败，请使用 `--strict`。
 
+**日志代码：**
+
+使用 `--log-format json` 时，每条警告和错误记录都带有 `code`，消息措辞改变时它保持不变：
+
+```json
+{"ts":"2026-12-01T04:46:17Z","lvl":"WARN","msg":"Parse error at frame 2: CRC failed on substream_segment for substream 0. Calculated 0x31, Read 0xD3; resuming at next major sync","code":"stream.parse_error","rule":"substream.crc_mismatch"}
+```
+
+读取码流时触发的一致性检查以其规则 ID 记录，即 `verify` 报告的那个，例如 `restart_header.invalid_seamless_branch`。其余代码如下：
+
+| 代码 | 含义 |
+| --- | --- |
+| `input.trailing_bytes` | 输入末尾的字节不构成完整的帧 |
+| `stream.extract_error` | 无法提取帧，已跳过直至下一个同步点 |
+| `stream.parse_error` | 帧无法解析 |
+| `stream.decode_error` | 帧无法解码 |
+| `concealment.silence_written` | 因上述错误丢失的帧已以静音写出 |
+| `evolution.protection_mismatch` | 帧未通过 `--evo-key` 要求的校验 |
+| `bed_conform.metadata_after_probe` | Atmos 元数据在探测范围之后才出现，该分段保留解码得到的声床 |
+| `bed_conform.bed_exceeds_decoded_channels` | 元数据指定的声床大于解码得到的通道数，该分段保留解码得到的通道 |
+| `bed_conform.bed_differs_from_major_sync` | 元数据指定的声床与主同步不同，音频以主同步为准 |
+| `bed_conform.declared_objects_without_metadata` | 主同步声明了对象，但没有元数据出现 |
+| `output.no_object_audio_metadata` | `--metadata-only` 未找到元数据，未写出任何文件 |
+| `output.finalize_failed` | 出错后无法完成输出文件 |
+
+`stream.extract_error`、`stream.parse_error` 和 `stream.decode_error` 在 `rule` 中给出未通过的检查。使命令终止的错误是日志的最后一条记录，不受日志级别影响。上述代码适用时使用其一，否则使用与退出码对应的代码：`error.input`、`error.parse`、`error.decode`、`error.write`、`error.nonconformant` 或 `error.failure`。
+
 **声像延展模式选项：**
 
 `--warp-mode` 选项控制当 Dolby Atmos 内容的元数据中不包含声像延展模式信息时的降混处理方式：

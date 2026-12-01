@@ -28,13 +28,12 @@ macro_rules! log_or_err {
                 return Err(error);
             }
 
-            match level {
-                ::log::Level::Error => ::log::error!("{}", error),
-                ::log::Level::Warn => ::log::warn!("{}", error),
-                ::log::Level::Info => ::log::info!("{}", error),
-                ::log::Level::Debug => ::log::debug!("{}", error),
-                ::log::Level::Trace => ::log::trace!("{}", error),
-            }
+            ::log::log!(
+                level,
+                code:% = $crate::utils::diagnostic::Rule::rule_id(&error);
+                "{}",
+                error
+            );
 
             if collecting {
                 $crate::utils::diagnostic::record_owned(&mut *$state, level, error, $bit);

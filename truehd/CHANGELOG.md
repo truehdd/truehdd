@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `process::describe::StreamDescription` says what a stream is without decoding it: the format and, for each presentation, its channels, layout, levels and type, as typed values. It is built from an access unit that carries a major sync, or by `from_bytes` from the first bytes of a stream
 - `ChannelLabel::as_str` gives the name of a label
+- A check that is logged carries its rule id in the record, as the key `code`. The `log` dependency takes its `kv` feature for that, which adds no crate
 - `ExtraChannelMeaning::carries_objects` and `bed_assignment` read what the major sync declares of the 16-channel presentation: whether it carries dynamic objects, and its bed as object audio metadata names it
 - `ChannelGroup::from_multichannel_modifier` reads the 6ch and 8ch decoder channel modifiers, where 3 is reserved and not mono as in the 2ch field. `from_modifier` remains the reader for the 2ch field
 - `AccessUnit::has_invalid_branch` and `DecoderState::has_invalid_branch` mark the access unit where the stream restarts: at a branch the buffer-model conditions reject (#37), or where `substream_info` changes

@@ -2,6 +2,7 @@ use super::handler::{DecodeHandler, SegmentSummary};
 use super::progress::{Progress, ProgressRecords};
 use crate::cli::command::{AudioFormat, DecodeArgs, FrameRate, WarpMode};
 use crate::cli::evo::{EvoKey, EvoVerifier, hex};
+use crate::code::{self, Coded};
 use crate::damf::BedInstance;
 use crate::input::InputReader;
 use anyhow::{Result, anyhow};
@@ -19,6 +20,7 @@ use truehd::process::extract::{Extractor, Frame};
 use truehd::process::parse::Parser;
 use truehd::structs::access_unit::AccessUnit;
 use truehd::structs::sync::{BASE_SAMPLES_PER_AU, BASE_SAMPLING_RATE_CD};
+use truehd::utils::diagnostic::Rule;
 
 #[derive(Debug)]
 pub enum PipelineError {
@@ -28,20 +30,17 @@ pub enum PipelineError {
     Write(anyhow::Error),
 }
 
-impl std::fmt::Display for PipelineError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl PipelineError {
+    /// The error under the name of its stage, with its cause still to be found in it.
+    pub fn into_error(self) -> anyhow::Error {
         match self {
-            PipelineError::Input(e) => write!(f, "Input error: {e}"),
-            PipelineError::Parse(e) => write!(f, "Parse error: {e}"),
-            PipelineError::Decode(e) => write!(f, "Decode error: {e}"),
-            PipelineError::Write(e) => write!(f, "Write error: {e}"),
+            PipelineError::Input(e) => e.context("Input error"),
+            PipelineError::Parse(e) => e.context("Parse error"),
+            PipelineError::Decode(e) => e.context("Decode error"),
+            PipelineError::Write(e) => e.context("Write error"),
         }
     }
-}
 
-impl std::error::Error for PipelineError {}
-
-impl PipelineError {
     pub fn exit_code(&self) -> i32 {
         match self {
             PipelineError::Input(_) => crate::exit::INPUT,
@@ -237,14 +236,17 @@ fn run_extractor_thread(
                 Err(e) => {
                     skipped_frames.store(extractor.error_count() as u64, Ordering::Relaxed);
                     if strict_mode {
-                        let _ = tx.send(ExtractMsg::Fatal(PipelineError::Parse(anyhow!(
-                            "Extract error: {e}"
-                        ))));
+                        let _ = tx.send(ExtractMsg::Fatal(PipelineError::Parse(
+                            anyhow::Error::new(e).context(Coded {
+                                code: code::EXTRACT_ERROR,
+                                message: "Extract error".into(),
+                            }),
+                        )));
                         stopped = true;
                         return Ok(false);
                     }
                     // The extractor resyncs on the next call; the frames up to there are lost
-                    warn!("Extract error: {e}");
+                    warn!(code = code::EXTRACT_ERROR, rule:% = e.rule_id(); "Extract error: {e}");
                 }
             }
         }
@@ -262,9 +264,14 @@ fn run_extractor_thread(
         let message =
             format!("{trailing} byte(s) at the end of the input are not a complete frame");
         if strict_mode {
-            let _ = tx.send(ExtractMsg::Fatal(PipelineError::Parse(anyhow!(message))));
+            let _ = tx.send(ExtractMsg::Fatal(PipelineError::Parse(anyhow::Error::msg(
+                Coded {
+                    code: code::TRAILING_BYTES,
+                    message,
+                },
+            ))));
         } else {
-            warn!("{message}");
+            warn!(code = code::TRAILING_BYTES; "{message}");
         }
     }
 }
@@ -312,11 +319,15 @@ fn run_parser_thread(
                                 hex(actual)
                             );
                             if strict_mode {
-                                let _ = tx
-                                    .send(ParseMsg::Fatal(PipelineError::Parse(anyhow!(message))));
+                                let _ = tx.send(ParseMsg::Fatal(PipelineError::Parse(
+                                    anyhow::Error::msg(Coded {
+                                        code: code::PROTECTION_MISMATCH,
+                                        message,
+                                    }),
+                                )));
                                 return;
                             }
-                            warn!("{message}");
+                            warn!(code = code::PROTECTION_MISMATCH; "{message}");
                         }
                     }
 
@@ -336,15 +347,19 @@ fn run_parser_thread(
                 }
                 Err(e) => {
                     if strict_mode {
-                        let _ = tx.send(ParseMsg::Fatal(PipelineError::Parse(anyhow!(
-                            "Parse error at frame {index}: {e}"
-                        ))));
+                        let _ = tx.send(ParseMsg::Fatal(PipelineError::Parse(e.context(Coded {
+                            code: code::PARSE_ERROR,
+                            message: format!("Parse error at frame {index}"),
+                        }))));
                         return;
                     }
                     if resyncing {
                         debug!("Skipping frame {index} until next major sync: {e}");
                     } else {
-                        warn!("Parse error at frame {index}: {e}; resuming at next major sync");
+                        warn!(
+                            code = code::PARSE_ERROR, rule:% = e.rule_id();
+                            "Parse error at frame {index}: {e}; resuming at next major sync"
+                        );
                         parser.reset_for_next_major_sync();
                         resyncing = true;
                         if tx.send(ParseMsg::Resync).is_err() {
@@ -422,8 +437,11 @@ fn run_decoder_thread(
                     }
                     Err(e) => {
                         if strict_mode {
-                            let _ = tx.send(DecodeMsg::Fatal(PipelineError::Decode(anyhow!(
-                                "Decode error at frame {index}: {e}"
+                            let _ = tx.send(DecodeMsg::Fatal(PipelineError::Decode(e.context(
+                                Coded {
+                                    code: code::DECODE_ERROR,
+                                    message: format!("Decode error at frame {index}"),
+                                },
                             ))));
                             return;
                         }
@@ -431,6 +449,7 @@ fn run_decoder_thread(
                             debug!("Skipping frame {index} until next major sync: {e}");
                         } else {
                             warn!(
+                                code = code::DECODE_ERROR, rule:% = e.rule_id();
                                 "Decode error at frame {index}: {e}; resuming at next major sync"
                             );
                             resyncing = true;
@@ -535,6 +554,7 @@ impl Concealment {
             });
 
         warn!(
+            code = code::SILENCE_WRITTEN;
             "Replaced {frames} undecodable frame(s) from frame {first} with {duration_ms:.1} ms of silence"
         );
     }
@@ -632,7 +652,7 @@ impl PresentationOutputs {
     fn finalize_best_effort(&mut self) {
         // Patch output headers so already-written audio stays playable
         if let Err(e) = self.finalize_all() {
-            warn!("Failed to finalize output files after error: {e}");
+            warn!(code = code::FINALIZE_FAILED; "Failed to finalize output files after error: {e}");
         }
     }
 
@@ -972,7 +992,7 @@ mod tests {
 
     fn decode_to_pcm(bytes: &[u8]) -> (DecodeSummary, Vec<u8>) {
         let (_dir, result) = run(bytes, AudioFormat::Pcm, false);
-        let summary = result.unwrap_or_else(|e| panic!("{e}"));
+        let summary = result.unwrap_or_else(|e| panic!("{:#}", e.into_error()));
         let pcm = std::fs::read(&summary.presentations[0].files[0]).unwrap();
 
         (summary, pcm)
@@ -1067,7 +1087,7 @@ mod tests {
             "../../../truehd/tests/assets/fba_atmos_dimtrim.mlp"
         ));
         let (dir, result) = run_with(&bytes, &["--presentation", "3"], AudioFormat::Caf, false);
-        result.unwrap_or_else(|e| panic!("{e}"));
+        result.unwrap_or_else(|e| panic!("{:#}", e.into_error()));
 
         let header = dir.path().join(format!("out_{segment_start}.atmos"));
         let header = std::fs::read_to_string(&header).expect("the Atmos segment has a header");
@@ -1090,7 +1110,7 @@ mod tests {
         ));
         let audio = |options: &[&str]| {
             let (dir, result) = run_with(&bytes, options, AudioFormat::Caf, false);
-            result.unwrap_or_else(|e| panic!("{e}"));
+            result.unwrap_or_else(|e| panic!("{:#}", e.into_error()));
             std::fs::read(dir.path().join("out.atmos.audio")).unwrap()
         };
 
@@ -1111,7 +1131,7 @@ mod tests {
             AudioFormat::Caf,
             false,
         );
-        let summary = result.unwrap_or_else(|e| panic!("{e}"));
+        let summary = result.unwrap_or_else(|e| panic!("{:#}", e.into_error()));
 
         assert_eq!(summary.presentations[0].files, [dir.path().join("out.caf")]);
     }
@@ -1139,7 +1159,7 @@ mod tests {
             AudioFormat::Caf,
             false,
         );
-        let summary = result.unwrap_or_else(|e| panic!("{e}"));
+        let summary = result.unwrap_or_else(|e| panic!("{:#}", e.into_error()));
         let objects = summary.presentations.iter().find(|p| p.index == 3);
 
         // A full 7.1.2 bed and the segment's 15 objects.
@@ -1156,7 +1176,7 @@ mod tests {
         bytes.extend_from_slice(eight);
         let files = |bytes: &[u8]| {
             let (dir, result) = run(bytes, AudioFormat::Caf, false);
-            let summary = result.unwrap_or_else(|e| panic!("{e}"));
+            let summary = result.unwrap_or_else(|e| panic!("{:#}", e.into_error()));
             (dir, summary.presentations[0].files.clone())
         };
 
@@ -1178,7 +1198,7 @@ mod tests {
             "../../../truehd/tests/assets/fba_192k_8ch.mlp"
         ));
         let (_dir, result) = run(&bytes, AudioFormat::Caf, false);
-        let summary = result.unwrap_or_else(|e| panic!("{e}"));
+        let summary = result.unwrap_or_else(|e| panic!("{:#}", e.into_error()));
         let presentation = &summary.presentations[0];
         let segments = &presentation.segments;
 

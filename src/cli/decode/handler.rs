@@ -1,6 +1,7 @@
 use super::output::AudioWriter;
 use crate::caf::{CAFWriter, parse_caf_file};
 use crate::cli::command::{AudioFormat, FrameRate, WarpMode};
+use crate::code;
 use crate::damf::{BedInstance, Configuration, Data, Event};
 use anyhow::Result;
 use indicatif::ProgressBar;
@@ -310,6 +311,7 @@ impl DecodeHandler {
                     let bed = self.bed_indices.as_deref().unwrap_or(EMPTY_BED_INDICES);
                     match &self.cached_bed_indices {
                         Some(laid_out) if laid_out != bed => warn!(
+                            code = code::BED_DIFFERS_FROM_MAJOR_SYNC;
                             "Object audio metadata names another bed than the major sync, which this segment's audio follows"
                         ),
                         Some(_) => {}
@@ -317,6 +319,7 @@ impl DecodeHandler {
                             self.build_bed_conformance_cache(decoded.channel_count);
                         }
                         None if !self.laid_out_as_declared => warn!(
+                            code = code::METADATA_AFTER_PROBE;
                             "Object audio metadata arrived after the {} access unit(s) probed for it, so this segment keeps its decoded bed. Raise --probe-range to conform it",
                             self.atmos_probe_range
                         ),
@@ -620,6 +623,7 @@ impl DecodeHandler {
                 .to_vec();
             if bed_indices.len() > original_channel_count {
                 warn!(
+                    code = code::BED_EXCEEDS_DECODED_CHANNELS;
                     "Object audio metadata declares a bed of {} channel(s) but only {} are decoded, so this segment keeps its decoded channels",
                     bed_indices.len(),
                     original_channel_count
@@ -959,10 +963,14 @@ impl DecodeHandler {
 
     pub(crate) fn finalize(&mut self) -> Result<()> {
         if self.metadata_only && !self.has_atmos && self.decoded_frames > 0 {
-            warn!("No object audio metadata in this presentation, nothing written");
+            warn!(
+                code = code::NO_OBJECT_AUDIO_METADATA;
+                "No object audio metadata in this presentation, nothing written"
+            );
         }
         if self.conforms_bed() && !self.has_atmos {
             warn!(
+                code = code::DECLARED_OBJECTS_WITHOUT_METADATA;
                 "The major sync declares objects but no object audio metadata arrived, so this segment's audio is laid out around a 7.1.2 bed without a master to describe it"
             );
         }

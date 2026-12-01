@@ -83,7 +83,10 @@ impl BlockHeader {
                         actual: block_size
                     });
                 } else if block_size & 7 != 0 {
-                    warn!("Block size {block_size} is not a multiple of 8")
+                    warn!(
+                        code = "block.block_size_not_multiple_of_8";
+                        "Block size {block_size} is not a multiple of 8"
+                    )
                 }
 
                 bh.block_size = Some(block_size);
@@ -491,6 +494,7 @@ impl Block {
 
                     if chi == min_chan && huff_size + bypassed_lsb_bits > 32 {
                         warn!(
+                            code = "block.lsb_and_huffman_bits_exceed_32";
                             "Channel {chi}: LSB + Huffman bits ({}) exceed 32-bit limit",
                             huff_size + bypassed_lsb_bits
                         )

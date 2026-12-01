@@ -3,6 +3,7 @@ use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use log::Level;
 
 use super::command::{Cli, InfoArgs};
+use crate::code::{self, Coded};
 use crate::exit::ExitError;
 use crate::input::InputReader;
 use crate::out::outln;
@@ -15,6 +16,7 @@ use truehd::process::{
 };
 use truehd::structs::access_unit::AccessUnit;
 use truehd::structs::sync::{MAJOR_SYNC_FBA, MAJOR_SYNC_FBB};
+use truehd::utils::diagnostic::Rule;
 use truehd::utils::errors::ExtractError;
 
 /// How far a quick run reads: ten seconds, an access unit being 1/1200 s at every rate.
@@ -303,9 +305,17 @@ impl AnalysisContext {
         let access_unit = if self.report.segments.is_empty() || !self.trim_known {
             match parser.parse(frame) {
                 Ok(access_unit) => Some(access_unit),
-                Err(e) if cli.strict => return Err(e),
+                Err(e) if cli.strict => {
+                    return Err(e.context(Coded {
+                        code: code::PARSE_ERROR,
+                        message: format!("Parse error at frame {index}"),
+                    }));
+                }
                 Err(e) => {
-                    log::warn!("Parse error at frame {index}: {e}");
+                    log::warn!(
+                        code = code::PARSE_ERROR, rule:% = e.rule_id();
+                        "Parse error at frame {index}: {e}"
+                    );
                     None
                 }
             }

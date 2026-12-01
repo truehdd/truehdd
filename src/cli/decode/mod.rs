@@ -100,7 +100,7 @@ pub fn cmd_decode(args: &DecodeArgs, cli: &Cli, multi: Option<&MultiProgress>) -
             }
             Err(ExitError {
                 code: e.exit_code(),
-                source: anyhow::anyhow!("{e}"),
+                source: e.into_error(),
             }
             .into())
         }

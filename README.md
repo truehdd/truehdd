@@ -295,6 +295,33 @@ With `--strict`, skipped frames are treated as a failure as well.
 
 A frame that fails to parse or decode is reported, and decoding resumes at the next major sync instead of aborting. Once decoding has started, frames lost that way are written as silence, so what follows stays in sync. Pass `--strict` to fail on the first problem instead.
 
+**Log Codes:**
+
+With `--log-format json`, every warning and error record carries a `code` that stays the same when its message is reworded:
+
+```json
+{"ts":"2026-12-01T04:46:17Z","lvl":"WARN","msg":"Parse error at frame 2: CRC failed on substream_segment for substream 0. Calculated 0x31, Read 0xD3; resuming at next major sync","code":"stream.parse_error","rule":"substream.crc_mismatch"}
+```
+
+A conformance check that fires while the stream is read is logged under its rule id, the one `verify` reports, such as `restart_header.invalid_seamless_branch`. The other codes are:
+
+| Code | Meaning |
+| --- | --- |
+| `input.trailing_bytes` | Bytes at the end of the input are not a complete frame |
+| `stream.extract_error` | Frames could not be extracted and were skipped up to the next sync |
+| `stream.parse_error` | A frame could not be parsed |
+| `stream.decode_error` | A frame could not be decoded |
+| `concealment.silence_written` | Frames lost to such an error were written as silence |
+| `evolution.protection_mismatch` | A frame failed the check asked for with `--evo-key` |
+| `bed_conform.metadata_after_probe` | Atmos metadata arrived after the probe range, so the segment keeps its decoded bed |
+| `bed_conform.bed_exceeds_decoded_channels` | The metadata names a larger bed than was decoded, so the segment keeps its decoded channels |
+| `bed_conform.bed_differs_from_major_sync` | The metadata names another bed than the major sync, which the audio follows |
+| `bed_conform.declared_objects_without_metadata` | The major sync declares objects but no metadata arrived |
+| `output.no_object_audio_metadata` | `--metadata-only` found no metadata and wrote nothing |
+| `output.finalize_failed` | The output files could not be completed after an error |
+
+`stream.extract_error`, `stream.parse_error` and `stream.decode_error` name the check that failed in `rule`. An error that ends the command is the last record of the log, at any log level. It has one of the codes above where one applies, and otherwise the code of its exit code: `error.input`, `error.parse`, `error.decode`, `error.write`, `error.nonconformant` or `error.failure`.
+
 **Warp Mode Options:**
 
 The `--warp-mode` option controls how Dolby Atmos content handles downmix rendering when the metadata doesn't specify a warp mode:

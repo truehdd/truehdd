@@ -641,6 +641,7 @@ impl MajorSyncInfo {
         self.format_info.update_decoder_state(state)?;
         if state.valid && state.substreams != self.substreams {
             warn!(
+                code = "sync.substream_count_mismatch";
                 "Substream count must be constant: expected {}, found {}",
                 state.substreams, self.substreams
             )

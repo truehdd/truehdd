@@ -16,6 +16,7 @@ mod byteorder;
 #[allow(dead_code)]
 mod caf;
 mod cli;
+mod code;
 mod damf;
 mod exit;
 mod input;
@@ -25,20 +26,34 @@ pub(crate) mod timestamp;
 #[allow(dead_code)]
 mod wav;
 
+/// The record a command's final error is written as in a JSON log, at any log level.
+const ERROR_TARGET: &str = "truehdd::error";
+
 fn main() -> std::process::ExitCode {
-    match run() {
+    let cli = Cli::parse();
+
+    match run(&cli) {
         Ok(()) => std::process::ExitCode::from(exit::SUCCESS as u8),
         Err(error) => {
-            // Not through the log, which the user may have turned off
-            eprintln!("Error: {error:#}");
+            if matches!(cli.log_format, LogFormat::Json)
+                && log::log_enabled!(target: ERROR_TARGET, log::Level::Error)
+            {
+                match code::of(&error) {
+                    (code, Some(rule)) => {
+                        log::error!(target: ERROR_TARGET, code, rule:% = rule; "{error:#}")
+                    }
+                    (code, None) => log::error!(target: ERROR_TARGET, code; "{error:#}"),
+                }
+            } else {
+                // Not through the log, which the user may have turned off
+                eprintln!("Error: {error:#}");
+            }
             std::process::ExitCode::from(exit::code_for(&error) as u8)
         }
     }
 }
 
-fn run() -> Result<()> {
-    let cli = Cli::parse();
-
+fn run(cli: &Cli) -> Result<()> {
     let base_level = cli.loglevel.to_level_filter();
 
     let multi = MultiProgress::new();
@@ -55,6 +70,7 @@ fn run() -> Result<()> {
             env_builder.format_timestamp_secs();
         }
         LogFormat::Json => {
+            env_builder.filter(Some(ERROR_TARGET), log::LevelFilter::Error);
             env_builder.format(|buf, record| {
                 use std::io::Write;
                 let mut members = json::Members::default();
@@ -95,9 +111,9 @@ fn run() -> Result<()> {
     info!("{}", cli::command::VERSION_INFO);
 
     match cli.command {
-        Commands::Decode(ref args) => cmd_decode(args, &cli, pb)?,
-        Commands::Info(ref args) => cmd_info(args, &cli, pb)?,
-        Commands::Verify(ref args) => cmd_verify(args, &cli, pb)?,
+        Commands::Decode(ref args) => cmd_decode(args, cli, pb)?,
+        Commands::Info(ref args) => cmd_info(args, cli, pb)?,
+        Commands::Verify(ref args) => cmd_verify(args, cli, pb)?,
     }
 
     Ok(())

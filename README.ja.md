@@ -295,6 +295,33 @@ plain 形式のログでは、進捗バーは端末にのみ描画される。�
 
 解析またはデコードに失敗したフレームは報告され、次のメジャーシンクからデコードを再開する。中止はしない。デコード開始後にこうして失われたフレームは無音として書き出されるため、以降の音声は同期を保つ。最初の問題で失敗させる場合は `--strict` を使用する。
 
+**ログコード：**
+
+`--log-format json` では、警告とエラーのレコードはすべて `code` を持つ。メッセージの文言が変わっても `code` は変わらない：
+
+```json
+{"ts":"2026-12-01T04:46:17Z","lvl":"WARN","msg":"Parse error at frame 2: CRC failed on substream_segment for substream 0. Calculated 0x31, Read 0xD3; resuming at next major sync","code":"stream.parse_error","rule":"substream.crc_mismatch"}
+```
+
+ストリームの読み取り中に該当した適合性チェックは、`verify` が報告するものと同じルール ID で記録される（例：`restart_header.invalid_seamless_branch`）。それ以外のコードは次のとおりである：
+
+| コード | 意味 |
+| --- | --- |
+| `input.trailing_bytes` | 入力の末尾のバイトが完全なフレームを成さない |
+| `stream.extract_error` | フレームを抽出できず、次の同期まで飛ばした |
+| `stream.parse_error` | フレームを解析できない |
+| `stream.decode_error` | フレームをデコードできない |
+| `concealment.silence_written` | これらのエラーで失われたフレームを無音として書き出した |
+| `evolution.protection_mismatch` | フレームが `--evo-key` による検証に失敗した |
+| `bed_conform.metadata_after_probe` | Atmos メタデータが探索範囲より後に現れたため、セグメントはデコードしたままのベッドを保つ |
+| `bed_conform.bed_exceeds_decoded_channels` | メタデータの示すベッドがデコードしたチャンネル数より大きいため、セグメントはデコードしたままのチャンネルを保つ |
+| `bed_conform.bed_differs_from_major_sync` | メタデータの示すベッドがメジャーシンクと異なる。音声はメジャーシンクに従う |
+| `bed_conform.declared_objects_without_metadata` | メジャーシンクはオブジェクトを宣言しているが、メタデータが現れなかった |
+| `output.no_object_audio_metadata` | `--metadata-only` でメタデータが見つからず、何も書き出さなかった |
+| `output.finalize_failed` | エラーの後、出力ファイルを完結できなかった |
+
+`stream.extract_error`、`stream.parse_error`、`stream.decode_error` は、失敗したチェックを `rule` に示す。コマンドを終了させたエラーは、ログレベルに関係なくログの最後のレコードとなる。上記のコードが当てはまる場合はそれを持ち、それ以外は終了コードに対応するコードを持つ：`error.input`、`error.parse`、`error.decode`、`error.write`、`error.nonconformant`、`error.failure`。
+
 **ワープモードオプション：**
 
 `--warp-mode` オプションは、メタデータにワープモード情報がない場合の Dolby Atmos コンテンツのダウンミックス処理方法を制御する：
