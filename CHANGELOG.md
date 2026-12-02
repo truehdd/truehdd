@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `decode --evo-key` no longer prints the expected and the read protection word of a mismatch. The expected word is a valid one for that frame under the key, which a log should not hand out
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

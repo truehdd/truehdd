@@ -1,7 +1,7 @@
 use super::handler::{DecodeHandler, SegmentSummary};
 use super::progress::{Progress, ProgressRecords};
 use crate::cli::command::{AudioFormat, DecodeArgs, FrameRate, WarpMode};
-use crate::cli::evo::{EvoKey, EvoVerifier, hex};
+use crate::cli::evo::{EvoKey, EvoVerifier};
 use crate::code::{self, Coded};
 use crate::damf::BedInstance;
 use crate::input::InputReader;
@@ -19,6 +19,7 @@ use truehd::process::decode::{DecodedAccessUnit, Decoder};
 use truehd::process::extract::{Extractor, Frame};
 use truehd::process::parse::Parser;
 use truehd::structs::access_unit::AccessUnit;
+use truehd::structs::evolution::EvoProtectionStatus;
 use truehd::structs::sync::{BASE_SAMPLES_PER_AU, BASE_SAMPLING_RATE_CD};
 use truehd::utils::diagnostic::Rule;
 
@@ -311,13 +312,8 @@ fn run_parser_thread(
                         evo_checked.store(verifier.checked() as u64, Ordering::Relaxed);
                         evo_failed.store(verifier.failed() as u64, Ordering::Relaxed);
 
-                        if let (Some(expected), Some(actual)) = (status.expected(), status.actual())
-                        {
-                            let message = format!(
-                                "Evolution protection mismatch at frame {index}: expected {}, read {}",
-                                hex(expected),
-                                hex(actual)
-                            );
+                        if matches!(status, EvoProtectionStatus::Mismatch { .. }) {
+                            let message = format!("Evolution protection mismatch at frame {index}");
                             if strict_mode {
                                 let _ = tx.send(ParseMsg::Fatal(PipelineError::Parse(
                                     anyhow::Error::msg(Coded {
