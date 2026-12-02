@@ -112,7 +112,6 @@ impl Extractor {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn push_bytes(&mut self, data: &[u8]) {
-        self.compact_if_needed(data.len());
         self.buffer.extend(data);
         self.io_counter += 1;
     }
@@ -127,7 +126,7 @@ impl Extractor {
         &self.buffer[self.cursor..]
     }
 
-    fn compact_if_needed(&mut self, incoming_len: usize) {
+    fn compact_if_needed(&mut self) {
         if self.cursor == 0 {
             return;
         }
@@ -138,10 +137,8 @@ impl Extractor {
             return;
         }
 
-        let needs_room = self.buffer.len() + incoming_len > self.buffer.capacity();
-        let cursor_is_large = self.cursor >= 64 * 1024;
-        let mostly_consumed = self.cursor * 2 >= self.buffer.len();
-        if !(needs_room || cursor_is_large || mostly_consumed) {
+        // Charge each byte moved to a byte consumed since the previous compaction.
+        if self.cursor < self.buffered_len() {
             return;
         }
 
@@ -300,7 +297,7 @@ impl Extractor {
         }
         self.cursor = self.cursor.saturating_add(cnt);
         self.consumed = self.consumed.saturating_add(cnt as u64);
-        self.compact_if_needed(0);
+        self.compact_if_needed();
     }
 
     /// Byte offset of the next unconsumed byte, counted from the first byte pushed.
@@ -764,6 +761,24 @@ fn invalid_major_sync_lengths_are_reported_and_allow_recovery() {
             assert_eq!(extractor.error_count(), 1);
         }
     }
+}
+
+#[test]
+fn compaction_moves_at_most_as_many_bytes_as_are_consumed() {
+    let mut extractor = Extractor::default();
+    let input_len = 1024 * 1024;
+    extractor.push_bytes(&vec![0; input_len]);
+    let mut moved = 0;
+    while extractor.buffered_len() > 0 {
+        extractor.consume_front(4096);
+        if extractor.cursor == 0 {
+            moved += extractor.buffered_len();
+        }
+    }
+    assert!(
+        moved <= input_len,
+        "{moved} bytes copied for {input_len} bytes consumed"
+    );
 }
 
 #[test]
