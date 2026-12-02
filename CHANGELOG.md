@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `decode --evo-key` no longer prints the expected and the read protection word of a mismatch. The expected word is a valid one for that frame under the key, which a log should not hand out
 
 ### Fixed
+- `info` added up the length of every earlier segment again at each change of layout. It now keeps the time each segment starts at
 - `decode` leaves out an Evolution frame that reads past the length it declares, with a warning. Its metadata lay outside what `--evo-key` checks. Comes from truehd
 - `decode` took longer on each access unit the more seamless branches a stream had gone through, because it counted the whole list of them again every time. It now counts each branch once and drops it
 

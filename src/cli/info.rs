@@ -67,6 +67,7 @@ struct Report {
 
 struct Segment {
     start_frame: usize,
+    start_time: f64,
     frames: usize,
     stream: StreamDescription,
 }
@@ -76,6 +77,7 @@ impl Segment {
         Ok(
             StreamDescription::from_access_unit(access_unit)?.map(|stream| Self {
                 start_frame,
+                start_time: 0.0,
                 frames: 0,
                 stream,
             }),
@@ -120,7 +122,9 @@ impl Segment {
 
 impl Report {
     fn seconds(&self) -> f64 {
-        self.segments.iter().fold(0.0, |sum, s| sum + s.seconds())
+        self.segments
+            .last()
+            .map_or(0.0, |last| last.start_time + last.seconds())
     }
 
     fn print_summary(&self) {
@@ -161,16 +165,13 @@ impl Report {
 
     /// Result for callers that drive the CLI as a subprocess.
     fn to_json(&self, input: &std::path::Path) -> String {
-        let mut start = 0.0;
         let segments: Vec<_> = self
             .segments
             .iter()
             .map(|segment| {
-                let start_time = start;
-                start += segment.seconds();
                 serde_json::json!({
                     "startFrame": segment.start_frame,
-                    "startTime": start_time,
+                    "startTime": segment.start_time,
                     "frames": segment.frames,
                     "samples": segment.samples(),
                     "formatSync": format_name(segment.stream.format_sync),
@@ -388,7 +389,7 @@ impl AnalysisContext {
 
     /// Takes a major sync's description as a new segment when it is the first, or lays
     /// the stream out differently from the segment before it.
-    fn note_segment(&mut self, segment: Segment) {
+    fn note_segment(&mut self, mut segment: Segment) {
         match self.report.segments.last() {
             None => self.show(|| {
                 outln!();
@@ -404,12 +405,12 @@ impl AnalysisContext {
                 segment.print();
             }),
             Some(last) if last.layout() != segment.layout() => {
-                let seconds = self.report.seconds();
+                segment.start_time = self.report.seconds();
                 self.show(|| {
                     outln!(
                         "Stream change at access unit {} ({})",
                         segment.start_frame,
-                        time_str(seconds)
+                        time_str(segment.start_time)
                     );
                     outln!();
 
