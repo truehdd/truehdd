@@ -283,15 +283,7 @@ impl RestartHeader {
                         // The arrival was unwrapped before the branch was judged, so a
                         // restarted input clock reads a wrap late. Re-run it now the
                         // deviation aligns the two clocks.
-                        let mut arrival = (state.input_timing as u16)
-                            .wrapping_sub(state.output_timing_deviation as u16)
-                            as usize;
-
-                        while state.prev_unwrapped_input_timing > arrival {
-                            arrival += 0x10000;
-                        }
-
-                        state.unwrapped_input_timing = arrival;
+                        state.unwrap_input_timing();
 
                         info!(
                             "AU {}: Valid seamless branch. Latency {} -> {}",

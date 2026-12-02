@@ -743,6 +743,15 @@ impl DiagnosticSink for ParserState {
 }
 
 impl ParserState {
+    /// Lifts the 16-bit arrival time to the first tick at or after the previous arrival
+    /// that agrees with it.
+    pub(crate) fn unwrap_input_timing(&mut self) {
+        let arrival = (self.input_timing as u16).wrapping_sub(self.output_timing_deviation as u16);
+        let advance = arrival.wrapping_sub(self.prev_unwrapped_input_timing as u16);
+
+        self.unwrapped_input_timing = self.prev_unwrapped_input_timing + advance as usize;
+    }
+
     /// Records a branch at the current access unit. A jump is found once per substream
     /// that reads its restart header, so the record is merged rather than repeated, and a
     /// condition that fails for any substream fails for the branch.
