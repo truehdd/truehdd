@@ -190,12 +190,15 @@ impl ExtraData {
             } else {
                 let start_pos = reader.position()?;
                 // Nothing bounds the frame reader but the access unit, so an end of
-                // input here is a frame that ran past everything after it.
+                // input here is a frame that ran past everything after it. A frame
+                // that ends past its declared length is no better: the protection
+                // word covers the declared bytes only.
+                let declared_bits = (extra_data.evo_frame_byte_length as usize) << 3;
                 let evo_frame = EvoFrame::read(reader)
                     .ok()
                     .zip(reader.position().ok())
                     .map(|(frame, end_pos)| (frame, (end_pos - start_pos) as usize))
-                    .filter(|&(_, bits)| bits <= room);
+                    .filter(|&(_, bits)| bits <= declared_bits);
 
                 if evo_frame.is_none() {
                     log_or_err!(
@@ -362,6 +365,27 @@ mod tests {
         // extra_data_length 3 and evo_frame_byte_length 1, then a frame whose one
         // payload declares three bytes. The access unit ends where extra_data does.
         let data = [0xC0, 0x03, 0x00, 0x01, 0x00, 0x42, 0x06, 0x00];
+        let mut state = ParserState {
+            flags: 0x1000,
+            fail_level: log::Level::Warn,
+            access_unit_length: data.len() / 2,
+            ..Default::default()
+        };
+        let reader = &mut BsIoSliceReader::from_slice(&data);
+
+        let error = ExtraData::read(&mut state, reader).unwrap_err();
+
+        assert!(matches!(
+            error.downcast_ref(),
+            Some(ExtraDataError::EvoFrameOverrun { extra_len: 3 })
+        ));
+    }
+
+    #[test]
+    fn an_evo_frame_longer_than_its_declared_length_is_reported() {
+        // evo_frame_byte_length 1, then a frame of 14 bits: no payload, no protection.
+        // extra_data has room for it, the declared length does not.
+        let data = [0xC0, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0xA8];
         let mut state = ParserState {
             flags: 0x1000,
             fail_level: log::Level::Warn,

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- An Evolution frame that reads past the length it declares is reported as `ExtraDataError::EvoFrameOverrun` and left out, as one that reads past `extra_data` already was. The protection word covers the declared bytes only, so such a frame carried metadata the check never saw
+
 ## [0.8.0] - 2026-12-02
 
 ### Added
