@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `decode --evo-key` no longer prints the expected and the read protection word of a mismatch. The expected word is a valid one for that frame under the key, which a log should not hand out
 
+### Fixed
+- `decode` took longer on each access unit the more seamless branches a stream had gone through, because it counted the whole list of them again every time. It now counts each branch once and drops it
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

@@ -333,7 +333,13 @@ fn run_parser_thread(
                     if au.has_valid_branch && !stream_changed {
                         branches.fetch_add(1, Ordering::Relaxed);
                     }
-                    invalid_branches.store(parser.invalid_branches() as u64, Ordering::Relaxed);
+                    // Taken as they are counted, so the parser's list stays short.
+                    let invalid = parser
+                        .take_branches()
+                        .iter()
+                        .filter(|b| !b.is_valid())
+                        .count();
+                    invalid_branches.fetch_add(invalid as u64, Ordering::Relaxed);
                     if tx
                         .send(ParseMsg::Au(index, Box::new(au), stream_changed))
                         .is_err()
