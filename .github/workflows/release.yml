@@ -98,13 +98,6 @@ jobs:
       - name: Set SOURCE_DATE_EPOCH for reproducible builds
         run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> $GITHUB_ENV
 
-      - name: Install cargo-c
-        run: |
-          $LINK = "https://github.com/lu-zero/cargo-c/releases/latest/download"
-          $CARGO_C_FILE = "cargo-c-windows-msvc"
-          curl -LO "$LINK/$CARGO_C_FILE.zip"
-          7z e -y "$CARGO_C_FILE.zip" -o"${env:USERPROFILE}\.cargo\bin"
-
       - name: Build
         run: |
           rustup target add ${{ env.WINDOWS_ARM_TARGET }}
