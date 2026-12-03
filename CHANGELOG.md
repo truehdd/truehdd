@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-03
+
 ### Changed
 - `verify` and `decode` no longer slow down as a stream goes on: `verify` takes about 8% less CPU time on a film of two and a half hours. Comes from truehd
 - `decode --evo-key` no longer prints the expected and the read protection word of a mismatch. The expected word is a valid one for that frame under the key, which a log should not hand out

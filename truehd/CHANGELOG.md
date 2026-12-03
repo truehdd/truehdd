@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-03
+
 ### Changed
 - `Parser` unwraps the 16-bit arrival time of an access unit in one step. It used to step through every wrap since the start of the stream, once per access unit, which made parsing slower the longer a stream ran. Checking a film of two and a half hours takes about 8% less CPU time
 - `Extractor` moved its whole unread buffer for every 64 KiB it consumed, so the time to read a stream pushed in one piece grew with the square of its size. It now moves the rest only once that much has been consumed: 94 MB in one push takes 0.04 s where it took 1.7 s. `StreamDecoder` gains the same
