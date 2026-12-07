@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `decode --fill-gaps` writes the time a seamless branch leaves missing ahead of an access unit, at most 75 ms for each join, as silence in every presentation. The object audio metadata and the times of the summary move with it. Each gap is logged under `concealment.gap_filled` and counted in the new `filledSamples` field of `decode --json`, which is 0 without the option
+
 ## [0.7.1] - 2026-12-03
 
 ### Changed

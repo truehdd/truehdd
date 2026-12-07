@@ -262,9 +262,15 @@ impl DecodeHandler {
         }
     }
 
+    /// Takes one access unit, with `gap` samples of silence ahead of it for the time the
+    /// stream's timeline is missing there, or none. The silence is part of the access unit
+    /// as far as the layout, the probe and the files are concerned, so it can open a
+    /// segment and is buffered with the access unit it precedes; it is counted in the
+    /// samples, and so in the positions of the metadata after it, but not as a frame.
     pub(crate) fn handle_decoded_frame(
         &mut self,
-        decoded: truehd::process::decode::DecodedAccessUnit,
+        mut decoded: truehd::process::decode::DecodedAccessUnit,
+        gap: usize,
         stream_time: f64,
         pb: &Option<ProgressBar>,
         start_time: Instant,
@@ -295,6 +301,15 @@ impl DecodeHandler {
         // Reset frame processing flag for new frame
         self.current_frame_processed = false;
         self.final_sample_rate = decoded.sampling_frequency;
+
+        let own_samples = decoded.sample_length;
+        if gap > 0 {
+            decoded
+                .pcm_data
+                .splice(..0, std::iter::repeat_n([0; 16], gap));
+            decoded.sample_length += gap;
+            self.total_samples += gap as u64;
+        }
 
         // Handle Atmos metadata
         for oamd in &decoded.oamd {
@@ -379,7 +394,7 @@ impl DecodeHandler {
         }
 
         self.decoded_frames += 1;
-        self.total_samples += decoded.sample_length as u64;
+        self.total_samples += own_samples as u64;
 
         self.update_progress(pb, start_time)?;
 
@@ -1179,7 +1194,7 @@ mod tests {
                     decoded.oamd.clear();
                 }
                 handler
-                    .handle_decoded_frame(decoded, 0.0, &None, Instant::now())
+                    .handle_decoded_frame(decoded, 0, 0.0, &None, Instant::now())
                     .unwrap();
             }
         }

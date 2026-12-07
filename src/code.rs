@@ -13,6 +13,7 @@ pub const PARSE_ERROR: &str = "stream.parse_error";
 pub const DECODE_ERROR: &str = "stream.decode_error";
 pub const PROTECTION_MISMATCH: &str = "evolution.protection_mismatch";
 pub const SILENCE_WRITTEN: &str = "concealment.silence_written";
+pub const GAP_FILLED: &str = "concealment.gap_filled";
 pub const METADATA_AFTER_PROBE: &str = "bed_conform.metadata_after_probe";
 pub const BED_EXCEEDS_DECODED_CHANNELS: &str = "bed_conform.bed_exceeds_decoded_channels";
 pub const BED_DIFFERS_FROM_MAJOR_SYNC: &str = "bed_conform.bed_differs_from_major_sync";

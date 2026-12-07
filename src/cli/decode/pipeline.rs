@@ -62,6 +62,9 @@ pub struct DecodeSummary {
     pub evo_failed: u64,
     pub decoded_frames: u64,
     pub total_samples: u64,
+    /// The samples of `total_samples` that `--fill-gaps` wrote as silence, once for the
+    /// stream and not for each presentation.
+    pub filled_samples: u64,
     pub final_sample_rate: u32,
     pub start_time: Instant,
     pub presentations: Vec<PresentationSummary>,
@@ -136,6 +139,8 @@ pub fn run_threaded_pipeline(
         single_output: args.presentation.is_single_output(),
         bed_conform: args.bed_conform,
         metadata_only: args.metadata_only,
+        fill_gaps: args.fill_gaps,
+        filled_samples: 0,
         warp_mode: args.warp_mode,
         frame_rate: args.frame_rate,
         probe_range: args.probe_range,
@@ -591,6 +596,8 @@ struct PresentationOutputs {
     single_output: bool,
     bed_conform: bool,
     metadata_only: bool,
+    fill_gaps: bool,
+    filled_samples: u64,
     warp_mode: Option<WarpMode>,
     frame_rate: Option<FrameRate>,
     probe_range: u64,
@@ -669,6 +676,7 @@ impl PresentationOutputs {
             evo_failed: 0,
             decoded_frames: 0,
             total_samples: 0,
+            filled_samples: self.filled_samples,
             final_sample_rate: 48000,
             start_time: self.start_time,
             presentations: Vec::new(),
@@ -714,12 +722,22 @@ fn run_writer_main(
     for msg in rx {
         match msg {
             DecodeMsg::Decoded(mut slots) => {
-                // Every presentation of an access unit lasts the same time.
-                let length = slots
-                    .iter()
-                    .flatten()
-                    .find(|decoded| !decoded.is_duplicate)
-                    .map(|decoded| (decoded.sample_length as u64, decoded.sampling_frequency));
+                // Every presentation of an access unit lasts the same time, and has the
+                // same time missing ahead of it, which none has that restates the one before.
+                let first = slots.iter().flatten().find(|decoded| !decoded.is_duplicate);
+                let length =
+                    first.map(|decoded| (decoded.sample_length as u64, decoded.sampling_frequency));
+                let gap = first
+                    .filter(|_| outputs.fill_gaps)
+                    .map_or(0, |decoded| decoded.gap_before);
+
+                if let (true, Some(decoded)) = (gap > 0, first) {
+                    warn!(
+                        code = code::GAP_FILLED;
+                        "Filled {gap} sample(s) ({:.1} ms) of missing time ahead of access unit {stream_au} with silence",
+                        gap as f64 * 1000.0 / decoded.sampling_frequency as f64
+                    );
+                }
 
                 for slot in 0..MAX_PRESENTATIONS {
                     let Some(decoded) = slots[slot].take() else {
@@ -727,10 +745,20 @@ fn run_writer_main(
                     };
 
                     let handler = outputs.handler_for(slot);
-                    if let Err(e) = process_frame(handler, decoded, stream_au, stream_time, pb) {
+                    if let Err(e) = process_frame(handler, decoded, gap, stream_au, stream_time, pb)
+                    {
                         outputs.finalize_best_effort();
                         return Err(PipelineError::Write(e));
                     }
+                }
+
+                // The silence is time of the stream, and not one of its access units.
+                if let Some((_, rate)) = length
+                    && gap > 0
+                {
+                    stream_time += gap as f64 / rate as f64;
+                    stream_samples += gap as u64;
+                    outputs.filled_samples += gap as u64;
                 }
 
                 stream_au += 1;
@@ -784,6 +812,7 @@ fn run_writer_main(
 fn process_frame(
     handler: &mut DecodeHandler,
     decoded: DecodedAccessUnit,
+    gap: usize,
     stream_au: u64,
     stream_time: f64,
     pb: Option<&ProgressBar>,
@@ -792,7 +821,7 @@ fn process_frame(
         handler.handle_stream_restart(stream_au)?;
     }
 
-    handler.handle_decoded_frame(decoded, stream_time, &pb.cloned(), handler.start_time)?;
+    handler.handle_decoded_frame(decoded, gap, stream_time, &pb.cloned(), handler.start_time)?;
 
     Ok(())
 }
@@ -911,7 +940,7 @@ impl DecodeSummary {
             .collect();
 
         format!(
-            r#"{{"version":{},"input":{},"frames":{},"skippedFrames":{},"concealedFrames":{},"branches":{},"invalidBranches":{},"evoChecked":{},"evoFailed":{},"samples":{},"sampleRate":{},"presentations":[{}]}}"#,
+            r#"{{"version":{},"input":{},"frames":{},"skippedFrames":{},"concealedFrames":{},"branches":{},"invalidBranches":{},"evoChecked":{},"evoFailed":{},"samples":{},"filledSamples":{},"sampleRate":{},"presentations":[{}]}}"#,
             crate::json::escape(env!("CARGO_PKG_VERSION")),
             crate::json::escape(&input.to_string_lossy()),
             self.decoded_frames,
@@ -922,6 +951,7 @@ impl DecodeSummary {
             self.evo_checked,
             self.evo_failed,
             self.total_samples,
+            self.filled_samples,
             self.final_sample_rate,
             presentations.join(",")
         )
@@ -931,8 +961,9 @@ impl DecodeSummary {
 #[cfg(test)]
 mod tests {
     use super::{
-        Concealment, DecodeMsg, DecodeSummary, Extractor, ParseMsg, PipelineError,
-        run_decoder_thread, run_threaded_pipeline,
+        Concealment, DecodeMsg, DecodeSummary, DecodedAccessUnit, Extractor, MAX_PRESENTATIONS,
+        ParseMsg, PipelineError, PresentationOutputs, run_decoder_thread, run_threaded_pipeline,
+        run_writer_main,
     };
     use crate::cli::command::{AudioFormat, Cli, Commands, PresentationSelection};
     use clap::Parser;
@@ -1229,8 +1260,17 @@ mod tests {
     /// get a sample the decoder cannot decode, which it finds after taking their major
     /// sync, and those in `changed` are sent as changing the stream.
     fn decode_rejecting(rejected: &[usize], changed: &[usize]) -> (Vec<DecodeMsg>, u64) {
+        decode_stream_rejecting(&example_stream(), rejected, changed)
+    }
+
+    /// [`decode_rejecting`] over any stream.
+    fn decode_stream_rejecting(
+        stream: &[u8],
+        rejected: &[usize],
+        changed: &[usize],
+    ) -> (Vec<DecodeMsg>, u64) {
         let mut extractor = Extractor::default();
-        extractor.push_bytes(&example_stream());
+        extractor.push_bytes(stream);
         let mut parser = truehd::process::parse::Parser::default();
         let (tx_parse, rx_parse) = unbounded();
 
@@ -1309,5 +1349,145 @@ mod tests {
         let (_, concealed) = decode_rejecting(&[2, 4], &[]);
 
         assert_eq!(concealed, 4);
+    }
+
+    /// The access units of the stereo fixture, with the one ahead of its second major sync
+    /// left out: that major sync is dated 40 samples past the end of the one before it.
+    fn stereo_with_a_gap() -> Vec<u8> {
+        let stereo = include_bytes!("../../../truehd/tests/assets/fba_2ch.mlp");
+        let (mut kept, mut at) = (Vec::new(), 0);
+
+        for index in 0.. {
+            let Some(head) = stereo.get(at..at + 2) else {
+                break;
+            };
+            let length = (u16::from_be_bytes([head[0], head[1]]) & 0x0FFF) as usize * 2;
+            if index != 127 {
+                kept.extend_from_slice(&stereo[at..at + length]);
+            }
+            at += length;
+        }
+
+        kept
+    }
+
+    fn gaps(messages: &[DecodeMsg]) -> Vec<(usize, usize)> {
+        messages
+            .iter()
+            .enumerate()
+            .filter_map(|(index, msg)| match msg {
+                DecodeMsg::Decoded(decoded) => decoded
+                    .iter()
+                    .flatten()
+                    .map(|slot| slot.gap_before)
+                    .find(|&gap| gap > 0)
+                    .map(|gap| (index, gap)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The decoder starts over at an access unit it decodes after a failure, and dates
+    /// nothing against what it decoded before: the frames written as silence in the
+    /// meantime already hold that time.
+    #[test]
+    fn no_gap_is_reported_after_frames_written_as_silence() {
+        let stream = stereo_with_a_gap();
+
+        let (messages, concealed) = decode_stream_rejecting(&stream, &[], &[]);
+        assert_eq!(concealed, 0);
+        assert_eq!(gaps(&messages), [(127, 40)]);
+
+        // The access unit before the major sync fails, as does what lies between it
+        // and the major sync, which carries none.
+        let (messages, concealed) = decode_stream_rejecting(&stream, &[124], &[]);
+        assert_eq!(concealed, 3);
+        assert_eq!(gaps(&messages), []);
+        assert_eq!(messages.len(), 151, "every access unit is written");
+    }
+
+    fn decoded(channels: usize, gap: usize, duplicate: bool) -> DecodedAccessUnit {
+        DecodedAccessUnit {
+            sampling_frequency: 48000,
+            sample_length: 40,
+            channel_count: channels,
+            pcm_data: vec![[1; 16]; 40],
+            channel_labels: Vec::new(),
+            oamd: Vec::new(),
+            is_duplicate: duplicate,
+            gap_before: gap,
+            substream_info_changed: false,
+        }
+    }
+
+    /// What the writer makes of access units sent as they are, in one file for a layout.
+    fn write(units: Vec<DecodedAccessUnit>, fill_gaps: bool) -> (TempDir, DecodeSummary) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut outputs = PresentationOutputs {
+            handlers: core::array::from_fn(|_| None),
+            base_path: Some(dir.path().join("out")),
+            requested_format: AudioFormat::Pcm,
+            single_output: true,
+            bed_conform: false,
+            metadata_only: false,
+            fill_gaps,
+            filled_samples: 0,
+            warp_mode: None,
+            frame_rate: None,
+            probe_range: 0,
+            declared_bed: None,
+            start_time: std::time::Instant::now(),
+        };
+        let (tx, rx) = unbounded();
+        for unit in units {
+            let mut slots: [Option<DecodedAccessUnit>; MAX_PRESENTATIONS] =
+                core::array::from_fn(|_| None);
+            slots[0] = Some(unit);
+            tx.send(DecodeMsg::Decoded(Box::new(slots))).unwrap();
+        }
+        drop(tx);
+
+        run_writer_main(rx, &mut outputs, None, None).unwrap();
+
+        (dir, outputs.summary())
+    }
+
+    /// A gap met where the layout changes is the first thing of the segment that
+    /// follows, which is named after the access unit and not after the silence.
+    #[test]
+    fn the_silence_opens_the_segment_a_layout_change_starts() {
+        let units = || vec![decoded(2, 0, false), decoded(6, 40, false)];
+
+        let (dir, summary) = write(units(), true);
+        let segments = &summary.presentations[0].segments;
+        assert_eq!(summary.filled_samples, 40);
+        assert_eq!(summary.decoded_frames, 2);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[1].start_frame, 1);
+        assert!((segments[1].start_time - 40.0 / 48000.0).abs() < 1e-12);
+        assert_eq!((segments[1].frames, segments[1].samples), (1, 80));
+        assert_eq!(summary.total_samples, 120);
+
+        // 40 samples of six channels of silence, and then the access unit.
+        let pcm = std::fs::read(dir.path().join("out_1.pcm")).unwrap();
+        let silence = 40 * 6 * 3;
+        assert_eq!(pcm.len(), 2 * silence);
+        assert!(pcm[..silence].iter().all(|&byte| byte == 0));
+        assert!(pcm[silence..].chunks(3).all(|sample| sample == [1, 0, 0]));
+
+        // Without the option it is the access unit alone.
+        let (_dir, plain) = write(units(), false);
+        let segments = &plain.presentations[0].segments;
+        assert_eq!(plain.filled_samples, 0);
+        assert_eq!((segments[1].frames, segments[1].samples), (1, 40));
+        assert!((segments[1].start_time - 40.0 / 48000.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn nothing_is_filled_ahead_of_an_access_unit_that_restates_the_one_before() {
+        let (_dir, summary) = write(vec![decoded(2, 0, false), decoded(2, 40, true)], true);
+
+        assert_eq!(summary.filled_samples, 0);
+        assert_eq!(summary.total_samples, 40);
     }
 }

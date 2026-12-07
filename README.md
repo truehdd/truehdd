@@ -185,6 +185,8 @@ Options:
       --no-estimate-progress     Disable progress estimation
       --bed-conform              Enable bed conformance for Atmos content
       --metadata-only            Write only object audio metadata, skipping PCM output
+      --fill-gaps                Write the time a seamless branch leaves missing, at most
+                                 75 ms each, as silence
       --json                     Print a machine-readable result summary on stdout
       --warp-mode <WARP_MODE>    Specify warp mode when not present in metadata
                                  [possible values: normal, warping, prologiciix, loro]
@@ -248,6 +250,7 @@ Evolution frames carry protection words holding a truncated HMAC-SHA-256 over th
   "evoChecked": 0,
   "evoFailed": 0,
   "samples": 9021040,
+  "filledSamples": 0,
   "sampleRate": 48000,
   "presentations": [
     {"index": 3, "format": "damf", "channels": 12,
@@ -264,7 +267,7 @@ Evolution frames carry protection words holding a truncated HMAC-SHA-256 over th
 
 A stream that changes its layout is written as one set of files for each segment, and `segments` lists them: the access unit and the time in seconds the segment starts at in the stream, its length, and its own files. `bedChannels` and `objects` are `null` for a segment without object audio metadata. A segment can belong to another presentation than the one before it, as when 5.1 turns into Atmos, so a caller wanting the whole timeline reads the segments of every presentation.
 
-`channels` is `null` until the channel count is known. `skippedFrames` counts frames the extractor could not use and resynchronised past. `concealedFrames` counts frames that could not be parsed or decoded and were written as silence instead; `frames` includes them. `branches` counts seamless branch points that satisfy the decoder buffer model and `invalidBranches` those that do not; the latter is a conformance finding and does not change the decoded samples. Logs stay on stderr, so stdout carries only this object. Use `--log-format json` for machine-readable logs as well.
+`channels` is `null` until the channel count is known. `skippedFrames` counts frames the extractor could not use and resynchronised past. `concealedFrames` counts frames that could not be parsed or decoded and were written as silence instead; `frames` includes them. `branches` counts seamless branch points that satisfy the decoder buffer model and `invalidBranches` those that do not; the latter is a conformance finding and does not change the decoded samples. `filledSamples` is the part of `samples` that `--fill-gaps` wrote as silence, counted once for the stream whatever the number of presentations, and 0 without the option. `version` is the version of the program, so it does not change with the fields. Logs stay on stderr, so stdout carries only this object. Use `--log-format json` for machine-readable logs as well.
 
 With `--log-format json`, `--progress` writes a record to the log about twice a second in place of the bar, on a terminal or not, and whatever the log level:
 
@@ -272,7 +275,7 @@ With `--log-format json`, `--progress` writes a record to the log about twice a 
 {"ts":"2026-11-30T05:12:01Z","lvl":"INFO","msg":"Decoded 26240 frames (00:00:21.867)","event":"progress","frames":26240,"samples":1049600,"sampleRate":48000,"time":21.867,"totalFrames":605459}
 ```
 
-`time` is the seconds of the stream decoded so far and `samples` their count in samples. `sampleRate` is the rate of the latest access unit, so across a change of rate `time` is the one to rely on. `totalFrames` is `null` when the frames were not counted first: for piped input, or with `--no-estimate-progress`.
+`time` is the seconds of the stream decoded so far and `samples` their count in samples, the silence of `--fill-gaps` included. `sampleRate` is the rate of the latest access unit, so across a change of rate `time` is the one to rely on. `totalFrames` is `null` when the frames were not counted first: for piped input, or with `--no-estimate-progress`.
 
 With the plain log format, the bar is drawn only on a terminal. Where the log goes to a pipe or a file, `--progress` writes the same message as a log line, `Decoded 26240 frames (00:00:21.867)`, at the same pace and whatever the log level.
 
@@ -295,6 +298,12 @@ With `--strict`, skipped frames are treated as a failure as well.
 
 A frame that fails to parse or decode is reported, and decoding resumes at the next major sync instead of aborting. Once decoding has started, frames lost that way are written as silence, so what follows stays in sync. Pass `--strict` to fail on the first problem instead.
 
+**Missing Time:**
+
+A remux that drops an access unit at a seamless branch can leave the next major sync dated a little past the end of the one before it, and a player that plays straight on runs early from there. `--fill-gaps` writes the time that is missing as silence ahead of that access unit, in its layout, in every presentation selected. The object audio metadata and the times in the summary and in progress records move with it. It fills at most 75 ms for each join: a longer jump reads as another timeline and is left as it is, and so is an access unit that restates the one before it.
+
+The silence is time of the stream and not one of its access units, so `frames`, the names of segments and `--probe-range` count as they do without the option. Each gap is logged under `concealment.gap_filled` and counted in `filledSamples`, and it does not fail a `--strict` decode. Frames that fail to parse or decode are written as silence whether or not the option is given (see Damaged Streams), and an access unit decoded after them is not given a gap for the same time.
+
 **Log Codes:**
 
 With `--log-format json`, every warning and error record carries a `code` that stays the same when its message is reworded:
@@ -312,6 +321,7 @@ A conformance check that fires while the stream is read is logged under its rule
 | `stream.parse_error` | A frame could not be parsed |
 | `stream.decode_error` | A frame could not be decoded |
 | `concealment.silence_written` | Frames lost to such an error were written as silence |
+| `concealment.gap_filled` | `--fill-gaps` wrote the time missing ahead of an access unit as silence |
 | `evolution.protection_mismatch` | A frame failed the check asked for with `--evo-key` |
 | `bed_conform.metadata_after_probe` | Atmos metadata arrived after the probe range, so the segment keeps its decoded bed |
 | `bed_conform.bed_exceeds_decoded_channels` | The metadata names a larger bed than was decoded, so the segment keeps its decoded channels |

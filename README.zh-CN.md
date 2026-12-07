@@ -184,6 +184,7 @@ truehdd verify --json movie.thd
       --no-estimate-progress     禁用进度估计
       --bed-conform              为 Atmos 内容启用声床适配
       --metadata-only            仅输出对象音频元数据，跳过 PCM 输出
+      --fill-gaps                将无缝分支处缺失的时间（每处至多 75 ms）以静音写出
       --json                     在标准输出打印机器可读的结果摘要
       --warp-mode <WARP_MODE>    指定元数据中不存在时的环绕声像延展 (warp) 模式
                                  [可选值: normal, warping, prologiciix, loro]
@@ -246,6 +247,7 @@ Evolution 帧携带保护字，内容为对访问单元及该帧本身计算的�
   "evoChecked": 0,
   "evoFailed": 0,
   "samples": 9021040,
+  "filledSamples": 0,
   "sampleRate": 48000,
   "presentations": [
     {"index": 3, "format": "damf", "channels": 12,
@@ -262,7 +264,7 @@ Evolution 帧携带保护字，内容为对访问单元及该帧本身计算的�
 
 中途改变布局的流会按分段分别写成各自的一组文件，`segments` 列出这些分段：该分段在流中开始的访问单元和时间（秒）、长度，以及它自己的文件。不含对象音频元数据的分段，其 `bedChannels` 和 `objects` 为 `null`。一个分段可能与前一个分段属于不同的表现，例如 5.1 变为 Atmos 时，因此需要完整时间线的调用方应读取所有表现的分段。
 
-`channels` 在通道数未知前为 `null`。`skippedFrames` 表示提取器无法使用并重新同步跳过的帧数。`concealedFrames` 表示因无法解析或解码而改以静音写出的帧数，这些帧也计入 `frames`。`branches` 表示符合解码器缓冲模型的无缝分支点数量，`invalidBranches` 表示不符合的数量；后者属于一致性问题，不会改变解码得到的采样。日志始终输出到标准错误，因此标准输出只包含该对象。如需机器可读的日志，请使用 `--log-format json`。
+`channels` 在通道数未知前为 `null`。`skippedFrames` 表示提取器无法使用并重新同步跳过的帧数。`concealedFrames` 表示因无法解析或解码而改以静音写出的帧数，这些帧也计入 `frames`。`branches` 表示符合解码器缓冲模型的无缝分支点数量，`invalidBranches` 表示不符合的数量；后者属于一致性问题，不会改变解码得到的采样。`filledSamples` 是 `samples` 中由 `--fill-gaps` 以静音写出的部分，按码流计一次，与表现的数量无关；不使用该选项时为 0。`version` 是程序的版本，不随字段增减而变化。日志始终输出到标准错误，因此标准输出只包含该对象。如需机器可读的日志，请使用 `--log-format json`。
 
 与 `--log-format json` 同时使用时，`--progress` 不再绘制进度条，而是大约每秒两次向日志写入一条记录，无论是否在终端，也无论日志级别：
 
@@ -270,7 +272,7 @@ Evolution 帧携带保护字，内容为对访问单元及该帧本身计算的�
 {"ts":"2026-11-30T05:12:01Z","lvl":"INFO","msg":"Decoded 26240 frames (00:00:21.867)","event":"progress","frames":26240,"samples":1049600,"sampleRate":48000,"time":21.867,"totalFrames":605459}
 ```
 
-`time` 是到目前为止已解码的流的秒数，`samples` 是相应的采样数。`sampleRate` 是最近一个访问单元的采样率，因此采样率中途变化时应以 `time` 为准。未预先统计帧数时，即管道输入或指定 `--no-estimate-progress` 时，`totalFrames` 为 `null`。
+`time` 是到目前为止已解码的流的秒数，`samples` 是相应的采样数，包括 `--fill-gaps` 写出的静音。`sampleRate` 是最近一个访问单元的采样率，因此采样率中途变化时应以 `time` 为准。未预先统计帧数时，即管道输入或指定 `--no-estimate-progress` 时，`totalFrames` 为 `null`。
 
 使用 plain 日志格式时，进度条只在终端上绘制。日志输出到管道或文件时，`--progress` 以相同的间隔把同一条消息 `Decoded 26240 frames (00:00:21.867)` 作为日志行写出，同样不受日志级别影响。
 
@@ -293,6 +295,12 @@ Evolution 帧携带保护字，内容为对访问单元及该帧本身计算的�
 
 解析或解码失败的帧会被报告，解码将从下一个主同步处恢复，而不会中止。解码开始后，以此方式丢失的帧会以静音写出，因此后续音频保持同步。若希望在首次出现问题时立即失败，请使用 `--strict`。
 
+**缺失的时间：**
+
+在无缝分支处丢弃了访问单元的重新封装，可能使下一个主同步的时间戳比前一个访问单元的结束时间稍晚，直接顺序播放的播放器此后会提前。`--fill-gaps` 会把缺失的时间以静音写在该访问单元之前，沿用其布局，并写入所有选中的表现。对象音频元数据以及摘要和进度记录中的时间随之后移。每处衔接至多补 75 ms：更长的跳变视为另一条时间线，保持原样；重复上一个访问单元的访问单元也保持原样。
+
+这段静音是码流的时间，不是码流的访问单元，因此 `frames`、分段名称和 `--probe-range` 的计数与不使用该选项时相同。每处间隙都会以 `concealment.gap_filled` 记入日志并计入 `filledSamples`，且不会使 `--strict` 解码失败。解析或解码失败的帧无论是否使用该选项都会以静音写出（见“受损码流”），其后解码的访问单元不会再为同一段时间补间隙。
+
 **日志代码：**
 
 使用 `--log-format json` 时，每条警告和错误记录都带有 `code`，消息措辞改变时它保持不变：
@@ -310,6 +318,7 @@ Evolution 帧携带保护字，内容为对访问单元及该帧本身计算的�
 | `stream.parse_error` | 帧无法解析 |
 | `stream.decode_error` | 帧无法解码 |
 | `concealment.silence_written` | 因上述错误丢失的帧已以静音写出 |
+| `concealment.gap_filled` | `--fill-gaps` 已将访问单元之前缺失的时间以静音写出 |
 | `evolution.protection_mismatch` | 帧未通过 `--evo-key` 要求的校验 |
 | `bed_conform.metadata_after_probe` | Atmos 元数据在探测范围之后才出现，该分段保留解码得到的声床 |
 | `bed_conform.bed_exceeds_decoded_channels` | 元数据指定的声床大于解码得到的通道数，该分段保留解码得到的通道 |
