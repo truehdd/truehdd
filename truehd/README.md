@@ -11,7 +11,7 @@ A low-level parser and decoder for Dolby TrueHD audio bitstreams, implemented in
 
 ```toml
 [dependencies]
-truehd = "0.8.1"
+truehd = "0.9.0"
 ```
 
 Requires Rust 1.88.0 or later.
