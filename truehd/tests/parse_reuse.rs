@@ -6,28 +6,8 @@ use truehd::structs::access_unit::AccessUnit;
 use truehd::utils::errors::ExtractError;
 
 fn assert_same(kept: &AccessUnit, fresh: &AccessUnit) {
-    assert_eq!(kept.check_nibble, fresh.check_nibble);
-    assert_eq!(kept.access_unit_length, fresh.access_unit_length);
-    assert_eq!(kept.input_timing, fresh.input_timing);
-    assert_eq!(kept.has_valid_branch, fresh.has_valid_branch);
-    assert_eq!(kept.has_invalid_branch, fresh.has_invalid_branch);
-    assert_eq!(
-        format!("{:?}", kept.major_sync_info),
-        format!("{:?}", fresh.major_sync_info)
-    );
-    assert_eq!(
-        format!("{:?}", kept.substream_directory),
-        format!("{:?}", fresh.substream_directory)
-    );
-    // Blocks, sample rows and all.
-    assert_eq!(
-        format!("{:?}", kept.substream_segment),
-        format!("{:?}", fresh.substream_segment)
-    );
-    assert_eq!(
-        format!("{:?}", kept.extra_data),
-        format!("{:?}", fresh.extra_data)
-    );
+    // Blocks, sample rows and all, and any field added later.
+    assert_eq!(format!("{kept:?}"), format!("{fresh:?}"));
 }
 
 /// One access unit, kept across streams of other channel counts, sampling

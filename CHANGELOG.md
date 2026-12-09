@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `decode` takes about half the time and `verify` about a fifth: a 94 MB Atmos stream decodes in 1.5 s where it took 2.9 s, and is checked in 0.5 s where it took 2.4 s. The output is unchanged. Comes from truehd (#49, by @harletty, brought over by @pcrlnd)
+
 ## [0.7.1] - 2026-12-03
 
 ### Changed

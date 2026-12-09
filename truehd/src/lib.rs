@@ -93,10 +93,9 @@ pub mod structs;
 
 /// Utility functions and supporting infrastructure.
 ///
-/// - **Bitstream I/O** ([`utils::bitstream_io`]): Bit-level reading/writing
+/// - **Bitstream I/O** ([`utils::bitstream_io`]): Bit-level reading
 /// - **CRC Validation** ([`utils::crc`]): Error detection
 /// - **Error Handling** ([`utils::errors`]): Error types
 /// - **Timing** ([`utils::timing`]): FIFO timing calculations
 /// - **Dithering** ([`utils::dither`]): Noise shaping
-/// - **Buffer Management** ([`utils::buffer_pool`]): Memory allocation
 pub mod utils;
