@@ -669,16 +669,12 @@ impl RestartHeader {
 
         // The previous access unit ends one access unit after its own output time;
         // a restart header dated a little past that leaves a hole in the timeline.
-        // Not where the stream starts over, at a fresh decoder or at an access unit
-        // that restarts it: its time has nothing to do with the one before. Nor in a
-        // later block of the access unit: that header is dated inside the access unit,
-        // so against the previous restart header's time it only reads as a short gap.
-        if valid
-            && opens_access_unit
-            && !state.has_invalid_branch
-            && !state.substream_info_changed
-            && state.gap_before == 0
-        {
+        // Not at a fresh decoder or where substream_info changes: that time has nothing
+        // to do with the one before. Nor in a later block of the access unit: that header
+        // is dated inside the access unit, so against the previous restart header's time
+        // it only reads as a short gap. A jump the branch conditions reject counts all
+        // the same: lost access units seldom leave a branch that meets them.
+        if valid && opens_access_unit && !state.substream_info_changed && state.gap_before == 0 {
             let ends = state
                 .substream_state()?
                 .output_timing

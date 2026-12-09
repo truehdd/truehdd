@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **BREAKING**: `DecodedAccessUnit::gap_before` gives the samples missing ahead of an access unit whose restart header dates it up to 75 ms past the end of the one before, as a remux leaves where it dropped an access unit at a seamless branch. It is 0 where the stream starts over. A join of unrelated streams can read the same by chance, so filling the time is the caller's choice. Code that builds a `DecodedAccessUnit` from its fields needs the new one (#51, by @harletty)
+- **BREAKING**: `DecodedAccessUnit::gap_before` gives the samples missing ahead of an access unit whose restart header dates it up to 75 ms past the end of the one before, as a remux leaves where it dropped an access unit at a seamless branch, or damage where it cost the stream a few. It is 0 at a fresh decoder and where `substream_info` changes. A join of unrelated streams can read the same by chance, so filling the time is the caller's choice. Code that builds a `DecodedAccessUnit` from its fields needs the new one (#51, by @harletty)
 - `Decoder::decode_presentation_into` decodes into a `DecodedAccessUnit` the caller keeps, which `Default` now gives, instead of building one for every access unit: it writes every field as `decode_presentation` returns it and reuses the vectors. A caller that decodes a whole stream holds one result for it
 - `Parser::parse_into` parses into an `AccessUnit` the caller keeps instead of building one for every frame, and reuses its blocks and their sample rows. A caller that holds one for the stream parses without allocating once the stream is under way
 

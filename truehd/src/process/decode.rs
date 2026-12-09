@@ -205,7 +205,8 @@ pub struct DecodedAccessUnit {
     /// the end of the previous access unit: at most 75 ms, beyond which the jump
     /// reads as another timeline rather than missing time. It is what a remux
     /// leaves where it dropped an access unit at a seamless branch that was not
-    /// an overlap. A player that writes this many samples of silence ahead of
+    /// an overlap, and what damage leaves where it cost the stream a few access
+    /// units. A player that writes this many samples of silence ahead of
     /// the access unit stays on the stream's timeline; one that does not runs
     /// that much early from here on.
     ///
