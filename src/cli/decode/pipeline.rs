@@ -62,6 +62,9 @@ pub struct DecodeSummary {
     pub evo_failed: u64,
     pub decoded_frames: u64,
     pub total_samples: u64,
+    /// The samples of `total_samples` that `--fill-gaps` wrote as silence, once for the
+    /// stream and not for each presentation.
+    pub filled_samples: u64,
     pub final_sample_rate: u32,
     pub start_time: Instant,
     pub presentations: Vec<PresentationSummary>,
@@ -136,6 +139,8 @@ pub fn run_threaded_pipeline(
         single_output: args.presentation.is_single_output(),
         bed_conform: args.bed_conform,
         metadata_only: args.metadata_only,
+        fill_gaps: args.fill_gaps,
+        filled_samples: 0,
         warp_mode: args.warp_mode,
         frame_rate: args.frame_rate,
         probe_range: args.probe_range,
@@ -591,6 +596,8 @@ struct PresentationOutputs {
     single_output: bool,
     bed_conform: bool,
     metadata_only: bool,
+    fill_gaps: bool,
+    filled_samples: u64,
     warp_mode: Option<WarpMode>,
     frame_rate: Option<FrameRate>,
     probe_range: u64,
@@ -669,6 +676,7 @@ impl PresentationOutputs {
             evo_failed: 0,
             decoded_frames: 0,
             total_samples: 0,
+            filled_samples: self.filled_samples,
             final_sample_rate: 48000,
             start_time: self.start_time,
             presentations: Vec::new(),
@@ -714,12 +722,22 @@ fn run_writer_main(
     for msg in rx {
         match msg {
             DecodeMsg::Decoded(mut slots) => {
-                // Every presentation of an access unit lasts the same time.
-                let length = slots
-                    .iter()
-                    .flatten()
-                    .find(|decoded| !decoded.is_duplicate)
-                    .map(|decoded| (decoded.sample_length as u64, decoded.sampling_frequency));
+                // Every presentation of an access unit lasts the same time, and has the
+                // same time missing ahead of it, which none has that restates the one before.
+                let first = slots.iter().flatten().find(|decoded| !decoded.is_duplicate);
+                let length =
+                    first.map(|decoded| (decoded.sample_length as u64, decoded.sampling_frequency));
+                let gap = first
+                    .filter(|_| outputs.fill_gaps)
+                    .map_or(0, |decoded| decoded.gap_before);
+
+                if let (true, Some(decoded)) = (gap > 0, first) {
+                    warn!(
+                        code = code::GAP_FILLED;
+                        "Filled {gap} sample(s) ({:.1} ms) of missing time ahead of access unit {stream_au} with silence",
+                        gap as f64 * 1000.0 / decoded.sampling_frequency as f64
+                    );
+                }
 
                 for slot in 0..MAX_PRESENTATIONS {
                     let Some(decoded) = slots[slot].take() else {
@@ -727,10 +745,20 @@ fn run_writer_main(
                     };
 
                     let handler = outputs.handler_for(slot);
-                    if let Err(e) = process_frame(handler, decoded, stream_au, stream_time, pb) {
+                    if let Err(e) = process_frame(handler, decoded, gap, stream_au, stream_time, pb)
+                    {
                         outputs.finalize_best_effort();
                         return Err(PipelineError::Write(e));
                     }
+                }
+
+                // The silence is time of the stream, and not one of its access units.
+                if let Some((_, rate)) = length
+                    && gap > 0
+                {
+                    stream_time += gap as f64 / rate as f64;
+                    stream_samples += gap as u64;
+                    outputs.filled_samples += gap as u64;
                 }
 
                 stream_au += 1;
@@ -784,6 +812,7 @@ fn run_writer_main(
 fn process_frame(
     handler: &mut DecodeHandler,
     decoded: DecodedAccessUnit,
+    gap: usize,
     stream_au: u64,
     stream_time: f64,
     pb: Option<&ProgressBar>,
@@ -792,7 +821,7 @@ fn process_frame(
         handler.handle_stream_restart(stream_au)?;
     }
 
-    handler.handle_decoded_frame(decoded, stream_time, &pb.cloned(), handler.start_time)?;
+    handler.handle_decoded_frame(decoded, gap, stream_time, &pb.cloned(), handler.start_time)?;
 
     Ok(())
 }
@@ -911,7 +940,7 @@ impl DecodeSummary {
             .collect();
 
         format!(
-            r#"{{"version":{},"input":{},"frames":{},"skippedFrames":{},"concealedFrames":{},"branches":{},"invalidBranches":{},"evoChecked":{},"evoFailed":{},"samples":{},"sampleRate":{},"presentations":[{}]}}"#,
+            r#"{{"version":{},"input":{},"frames":{},"skippedFrames":{},"concealedFrames":{},"branches":{},"invalidBranches":{},"evoChecked":{},"evoFailed":{},"samples":{},"filledSamples":{},"sampleRate":{},"presentations":[{}]}}"#,
             crate::json::escape(env!("CARGO_PKG_VERSION")),
             crate::json::escape(&input.to_string_lossy()),
             self.decoded_frames,
@@ -922,6 +951,7 @@ impl DecodeSummary {
             self.evo_checked,
             self.evo_failed,
             self.total_samples,
+            self.filled_samples,
             self.final_sample_rate,
             presentations.join(",")
         )
