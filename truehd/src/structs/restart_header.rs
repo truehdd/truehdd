@@ -654,9 +654,10 @@ impl RestartHeader {
         // A restart header that opens an access unit at the output time of the one before
         // it marks a second rendering of that time.
         let substream = state.substream_state()?;
+        let opens_access_unit = substream.decoded_sample_len == 0;
         if valid
             && !state.has_duplicate_timing
-            && substream.decoded_sample_len == 0
+            && opens_access_unit
             && substream.output_timing == self.output_timing
         {
             state.has_duplicate_timing = true;
@@ -664,6 +665,28 @@ impl RestartHeader {
                 "AU {}: restates the output time of the access unit before it, should be discarded",
                 state.counter
             );
+        }
+
+        // The previous access unit ends one access unit after its own output time;
+        // a restart header dated a little past that leaves a hole in the timeline.
+        // Not where the stream starts over, at a fresh decoder or at an access unit
+        // that restarts it: its time has nothing to do with the one before. Nor in a
+        // later block of the access unit: that header is dated inside the access unit,
+        // so against the previous restart header's time it only reads as a short gap.
+        if valid
+            && opens_access_unit
+            && !state.has_invalid_branch
+            && !state.substream_info_changed
+            && state.gap_before == 0
+        {
+            let ends = state
+                .substream_state()?
+                .output_timing
+                .wrapping_add(state.samples_per_au as u16);
+            let gap = self.output_timing.wrapping_sub(ends) as usize;
+            if gap != 0 && gap <= samples_per_75ms(state.sampling_frequency) as usize {
+                state.gap_before = gap;
+            }
         }
 
         state.reset_decoder_substream_state();

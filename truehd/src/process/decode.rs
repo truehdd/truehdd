@@ -199,6 +199,21 @@ pub struct DecodedAccessUnit {
     /// bit for bit. Downstream applications should discard this frame.
     pub is_duplicate: bool,
 
+    /// Samples the stream's timeline is missing ahead of this access unit.
+    ///
+    /// Non-zero when its restart header states an output time a short way past
+    /// the end of the previous access unit: at most 75 ms, beyond which the jump
+    /// reads as another timeline rather than missing time. It is what a remux
+    /// leaves where it dropped an access unit at a seamless branch that was not
+    /// an overlap. A player that writes this many samples of silence ahead of
+    /// the access unit stays on the stream's timeline; one that does not runs
+    /// that much early from here on.
+    ///
+    /// The time is known modulo 65,536 samples, so a join of two unrelated streams
+    /// can land in that window by chance and read the same. The positions of a
+    /// [`StreamDecoder`](crate::process::stream::StreamDecoder) do not count it.
+    pub gap_before: usize,
+
     /// Indicates whether this access unit triggered a substream info change.
     ///
     /// This is `true` when the substream count, substream_info or
@@ -218,6 +233,7 @@ impl Default for DecodedAccessUnit {
             channel_labels: vec![],
             oamd: vec![],
             is_duplicate: false,
+            gap_before: 0,
             substream_info_changed: false,
         }
     }
@@ -331,6 +347,10 @@ pub struct DecoderState {
     pub has_valid_branch: bool,
     pub has_invalid_branch: bool,
     pub has_duplicate_timing: bool,
+    /// Samples between the end of the previous access unit and the output time the
+    /// restart header of this one states, when that is a short step forward. See
+    /// [`DecodedAccessUnit::gap_before`].
+    pub gap_before: usize,
 
     pub sampling_frequency: u32,
     pub samples_per_au: usize,
@@ -365,6 +385,7 @@ impl Default for DecoderState {
             has_valid_branch: false,
             has_invalid_branch: false,
             has_duplicate_timing: false,
+            gap_before: 0,
             sampling_frequency: 0,
             samples_per_au: 0,
             presentation_map: None,
@@ -444,6 +465,7 @@ impl DecoderState {
         }
 
         self.has_duplicate_timing = false;
+        self.gap_before = 0;
         self.oamd.clear();
 
         // Only the object presentation is described by this metadata, and its audio does
@@ -911,6 +933,7 @@ impl DecoderState {
             decoded.oamd.extend(self.oamd.iter().cloned());
         }
         decoded.is_duplicate = self.has_duplicate_timing;
+        decoded.gap_before = self.gap_before;
         decoded.substream_info_changed = substream_info_changed;
     }
 }

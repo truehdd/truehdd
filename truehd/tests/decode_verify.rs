@@ -410,6 +410,35 @@ fn an_access_unit_restating_the_previous_output_time_is_a_duplicate() {
     assert_ne!(decoded[second].pcm_data, decoded[second - 1].pcm_data);
 }
 
+/// A stream that lost the access unit ahead of a major sync, as a remux can lose it at a
+/// seamless branch: the major sync is dated one access unit past the end of the one
+/// before it, and nothing else in the stream is.
+#[test]
+fn an_access_unit_missing_ahead_of_a_major_sync_leaves_a_gap() {
+    let mut extractor = Extractor::default();
+    extractor.push_bytes(FBA_2CH_SLICE);
+    let frames: Vec<_> = extractor.map_while(Result::ok).collect();
+    let second = (1..frames.len())
+        .find(|&index| frames[index].is_major_sync())
+        .unwrap();
+
+    let mut parser = Parser::default();
+    let mut decoder = Decoder::default();
+    let gaps: Vec<_> = frames
+        .iter()
+        .enumerate()
+        .filter(|&(index, _)| index != second - 1)
+        .map(|(index, frame)| {
+            let access_unit = parser.parse(frame).unwrap();
+            let decoded = decoder.decode_presentation(&access_unit, 0).unwrap();
+            (index, decoded.gap_before)
+        })
+        .filter(|&(_, gap)| gap != 0)
+        .collect();
+
+    assert_eq!(gaps, [(second, 40)]);
+}
+
 /// A restart header states how many bits the substream's outputs use, sign apart. One
 /// that understates it has to be reported, and only the decoded samples can show it: the
 /// stream is otherwise intact, and decodes to exactly the same PCM.
