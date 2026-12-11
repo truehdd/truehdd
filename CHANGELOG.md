@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-12
+
 ### Added
 - `decode --fill-gaps` writes the time missing where a remux dropped an access unit at a seamless branch or the extractor skipped damaged frames, at most 75 ms for each join, as silence in every presentation, and the object audio metadata moves with it. Each gap is logged under `concealment.gap_filled` and counted in the new `filledSamples` field of `decode --json`. It is off by default, since a join of unrelated streams can read as such a gap by chance (#51, by @pcrlnd and @harletty)
 
