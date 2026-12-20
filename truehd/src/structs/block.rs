@@ -51,6 +51,8 @@ pub struct Block {
     pub block_data_bits: Option<u16>,
     /// The bits each primitive matrix bypasses, one row per sample of the block.
     pub bypassed_lsb: Vec<[u8; 16]>,
+    /// The primitive matrices that bypass bits in this block, bit `i` for matrix `i`.
+    pub bypassing: u16,
     /// The residual of each channel, one row per sample of the block.
     pub block_data: Vec<[i32; 16]>,
     pub block_header_crc: u8,
@@ -475,6 +477,7 @@ impl Block {
         // a substream that has counts, one bit where it has a flag.
         let mut bypassing = [(0usize, 0u32); 16];
         let mut bypassing_len = 0;
+        b.bypassing = 0;
         for pmi in 0..primitive_matrices.min(16) {
             let bits = if restart_sync_word == 0x31EC {
                 lsb_bypass_bit_count[pmi] as u32
@@ -485,6 +488,7 @@ impl Block {
             if bits != 0 {
                 bypassing[bypassing_len] = (pmi, bits);
                 bypassing_len += 1;
+                b.bypassing |= 1 << pmi;
             }
         }
         let bypassing = &bypassing[..bypassing_len];

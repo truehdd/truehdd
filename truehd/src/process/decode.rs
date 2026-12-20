@@ -701,6 +701,13 @@ impl DecoderState {
                 max_matrix_chan + 1
             };
 
+            // A matrix that bypasses bits writes below the step of its channel, so
+            // its sum is kept whole.
+            let matrix_mask = |pmi: usize, dest: usize| match block.bypassing >> pmi & 1 {
+                0 => !((1 << quantiser_step_size[dest]) - 1),
+                _ => !0,
+            };
+
             // A matrix at a time over the whole block, not a sample at a time through
             // every matrix: the samples are independent of each other, so one matrix's
             // products overlap from one sample to the next, where the matrices of one
@@ -720,7 +727,7 @@ impl DecoderState {
                     #[allow(clippy::needless_range_loop)]
                     for pmi in 0..primitive_matrices {
                         let dest = matrix_ch[pmi] as usize;
-                        let mask = !((1 << quantiser_step_size[dest]) - 1);
+                        let mask = matrix_mask(pmi, dest);
                         let terms = MatrixTerms::new(&ss_state.m_coeff[pmi][..matrix_terms], &[]);
 
                         apply_steady_matrix(&terms, rows, bypassed_lsb, pmi, dest, mask, None);
@@ -740,7 +747,7 @@ impl DecoderState {
 
                     for pmi in 0..primitive_matrices {
                         let dest = matrix_ch[pmi] as usize;
-                        let mask = !((1 << quantiser_step_size[dest]) - 1);
+                        let mask = matrix_mask(pmi, dest);
                         let terms = MatrixTerms::new(&ss_state.m_coeff[pmi][..matrix_terms], &[]);
                         let dither = Dither::new(
                             dither_table,
@@ -768,7 +775,7 @@ impl DecoderState {
 
                     for pmi in 0..primitive_matrices {
                         let dest = matrix_ch[pmi] as usize;
-                        let mask = !((1 << quantiser_step_size[dest]) - 1);
+                        let mask = matrix_mask(pmi, dest);
                         let terms = MatrixTerms::new(
                             &ss_state.m_coeff[pmi][..matrix_terms],
                             &ss_state.delta_cf[pmi][..matrix_terms],
@@ -1309,6 +1316,40 @@ mod tests {
         let mut seed = 100 << 15;
 
         assert_eq!(noise_31ea(&mut seed, 1)[0], 200);
+    }
+
+    #[test]
+    fn a_bypassing_matrix_keeps_the_sum_below_the_quantiser_step() {
+        let mut state = DecoderState {
+            presentation_map: Some(PresentationMap::with_substream_info(0x88, 0)),
+            samples_per_au: 40,
+            ..Default::default()
+        };
+        state.effective_presentations[0] = true;
+
+        // Half of channel 0 into channel 1, which has a step of 4.
+        let ss = &mut state.substream_state[0];
+        ss.restart_sync_word = 0x31EA;
+        ss.max_chan = 1;
+        ss.max_matrix_chan = 1;
+        ss.ch_assign[1] = 1;
+        ss.quantiser_step_size[1] = 2;
+        ss.primitive_matrices = 1;
+        ss.matrix_ch[0] = 1;
+        ss.m_coeff[0][0] = 1 << 17;
+
+        let mut block = Block {
+            block_data: vec![[0; 16]; 8],
+            bypassed_lsb: vec![[0; 16]; 8],
+            bypassing: 1,
+            ..Default::default()
+        };
+        block.block_data[0][0] = 6;
+        block.bypassed_lsb[0][0] = 1;
+
+        state.decode_multi(&block).unwrap();
+
+        assert_eq!(state.substream_state[0].output_buffer[0][1], 4);
     }
 
     #[test]
