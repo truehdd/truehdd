@@ -64,6 +64,11 @@ impl Parser {
         self.state.perf = ParserPerfStats::default();
         self.state.au_index = frame.index;
         self.state.au_offset = frame.offset;
+        self.state.follows_lost_data = self
+            .state
+            .last_frame_end
+            .is_some_and(|end| frame.offset > end);
+        self.state.last_frame_end = Some(frame.offset + frame.as_ref().len() as u64);
 
         // Refused before reading, since reading the header moves the timing state.
         if !self.state.has_parsed_au && !frame.is_major_sync() {
@@ -548,6 +553,9 @@ pub struct ParserState {
     /// Location of the access unit being parsed, taken from its [`Frame`].
     pub au_index: u64,
     pub au_offset: u64,
+    /// Where the frame parsed before this one ends, and whether this one starts past it.
+    pub last_frame_end: Option<u64>,
+    pub follows_lost_data: bool,
 
     /// Access units between each of the last few major syncs, most recent first.
     pub restart_gap: [usize; RESTART_GAP_HISTORY],
@@ -658,6 +666,8 @@ impl Default for ParserState {
             diagnostics: Vec::new(),
             au_index: 0,
             au_offset: 0,
+            last_frame_end: None,
+            follows_lost_data: false,
             restart_gap: [0, 8, 8, 8],
 
             last_major_sync_index: 0,

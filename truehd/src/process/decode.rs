@@ -203,7 +203,9 @@ pub struct DecodedAccessUnit {
     ///
     /// Non-zero when its restart header states an output time a short way past
     /// the end of the previous access unit: at most 75 ms, beyond which the jump
-    /// reads as another timeline rather than missing time. It is what a remux
+    /// reads as another timeline rather than missing time, or 128 access units
+    /// where [`AccessUnit::follows_lost_data`] shows that frames were lost, the
+    /// longest a stream goes without a major sync to resume at. It is what a remux
     /// leaves where it dropped an access unit at a seamless branch that was not
     /// an overlap, and what damage leaves where it cost the stream a few access
     /// units. A player that writes this many samples of silence ahead of
@@ -347,6 +349,7 @@ pub struct DecoderState {
     pub counter: usize,
     pub has_valid_branch: bool,
     pub has_invalid_branch: bool,
+    pub follows_lost_data: bool,
     pub has_duplicate_timing: bool,
     /// Samples between the end of the previous access unit and the output time the
     /// restart header of this one states, when that is a short step forward. See
@@ -385,6 +388,7 @@ impl Default for DecoderState {
             counter: 0,
             has_valid_branch: false,
             has_invalid_branch: false,
+            follows_lost_data: false,
             has_duplicate_timing: false,
             gap_before: 0,
             sampling_frequency: 0,

@@ -65,6 +65,9 @@ pub const BASE_SAMPLING_RATE_DVD: u32 = 48000;
 /// Base number of samples per access unit at 48kHz.
 pub const BASE_SAMPLES_PER_AU: usize = 40;
 
+/// Access units between the major syncs of an FBA stream, at most. FBB repeats them sooner.
+pub(crate) const MAX_MAJOR_SYNC_INTERVAL: usize = 128;
+
 /// Samples in 75 ms at `sampling_frequency`, the cap several timing rules compare against.
 ///
 /// 75 ms is `freq * 3 / 40`, exact at every rate except 44.1 kHz, where it lands on 3307.5

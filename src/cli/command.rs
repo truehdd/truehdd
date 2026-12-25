@@ -308,7 +308,7 @@ pub struct DecodeArgs {
     #[arg(long)]
     pub metadata_only: bool,
 
-    /// Write the time a seamless branch leaves missing, at most 75 ms each, as silence
+    /// Write the time a seamless branch or skipped frames leave missing as silence
     #[arg(long)]
     pub fill_gaps: bool,
 
