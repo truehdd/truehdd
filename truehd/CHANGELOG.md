@@ -9,9 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **BREAKING**: `Block::bypassing` marks the primitive matrices that bypass bits in the block, bit `i` for matrix `i`. Code that builds a `Block` from every field needs the new one
+- **BREAKING**: `AccessUnit::follows_lost_data` tells that the extractor passed over bytes of the stream ahead of the access unit. Code that builds an `AccessUnit` from every field needs the new one
 
 ### Fixed
 - A primitive matrix that bypasses low bits keeps its whole sum where its channel has a quantiser step above zero. The sum was cut to the step before the bits were added, which lost what lay between two steps. No stream we know of from an encoder combines the two, so their output is unchanged (by @TheM14)
+- `DecodedAccessUnit::gap_before` gives up to 128 access units where the extractor passed over bytes of the stream. A damaged frame costs every one up to the next major sync, and a loss of more than 75 ms was given as 0 (#25)
 
 ## [0.9.0] - 2026-12-12
 

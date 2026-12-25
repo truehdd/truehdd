@@ -442,6 +442,74 @@ fn an_access_unit_missing_ahead_of_a_major_sync_leaves_a_gap() {
     }
 }
 
+/// The frames of `data` the extractor accepts, and the gap ahead of each that has one.
+fn gaps(data: &[u8]) -> (usize, Vec<(usize, usize)>) {
+    let mut extractor = Extractor::default();
+    extractor.push_bytes(data);
+    let mut parser = Parser::default();
+    let mut decoder = Decoder::default();
+
+    let gaps: Vec<_> = extractor
+        .filter_map(Result::ok)
+        .map(|frame| {
+            let access_unit = parser.parse(&frame).unwrap();
+            decoder
+                .decode_presentation(&access_unit, 0)
+                .unwrap()
+                .gap_before
+        })
+        .collect();
+
+    let found = gaps
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, gap)| gap != 0);
+    (gaps.len(), found.collect())
+}
+
+/// A frame the extractor refuses costs every one up to the next major sync, which can be
+/// more than 75 ms. The bytes passed over show the jump to be missing time, and without
+/// them the same jump reads as another timeline.
+#[test]
+fn a_loss_of_up_to_a_major_sync_interval_leaves_a_gap() {
+    for stream in [FBA_2CH_SLICE, FBA_ATMOS_CBI_SLICE] {
+        let mut extractor = Extractor::default();
+        extractor.push_bytes(stream);
+        let frames: Vec<_> = extractor.map_while(Result::ok).collect();
+        assert!(frames[128].is_major_sync());
+
+        let first = frames[1].offset as usize;
+        let mut damaged = stream.to_vec();
+        damaged[first] ^= 0x10;
+        assert_eq!(gaps(&damaged), (frames.len() - 127, vec![(1, 127 * 40)]));
+
+        let mut spliced = stream.to_vec();
+        spliced.drain(first..frames[128].offset as usize);
+        assert_eq!(gaps(&spliced), (frames.len() - 127, vec![]));
+    }
+}
+
+/// Past the longest interval a major sync repeats at, how much is missing can only be
+/// guessed.
+#[test]
+fn a_loss_longer_than_a_major_sync_interval_leaves_no_gap() {
+    let mut extractor = Extractor::default();
+    extractor.push_bytes(FBA_ATMOS_DIMTRIM);
+    let frames: Vec<_> = extractor.map_while(Result::ok).collect();
+    let syncs: Vec<_> = (1..frames.len())
+        .filter(|&index| frames[index].is_major_sync())
+        .collect();
+
+    // The damage takes the first of these major syncs, so the loss runs to the second.
+    for (lost, expected) in [(128, vec![(syncs[1] - 128, 128 * 40)]), (129, vec![])] {
+        let mut damaged = FBA_ATMOS_DIMTRIM.to_vec();
+        damaged[frames[syncs[1] - lost].offset as usize] ^= 0x10;
+        damaged[frames[syncs[0]].offset as usize + 4] ^= 0xFF;
+        assert_eq!(gaps(&damaged), (frames.len() - lost, expected));
+    }
+}
+
 /// A restart header states how many bits the substream's outputs use, sign apart. One
 /// that understates it has to be reported, and only the decoded samples can show it: the
 /// stream is otherwise intact, and decodes to exactly the same PCM.

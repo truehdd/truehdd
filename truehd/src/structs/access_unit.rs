@@ -10,7 +10,9 @@ use crate::structs::channel::ChannelLabel;
 use crate::structs::extra_data::ExtraData;
 use crate::structs::restart_header::RestartHeader;
 use crate::structs::substream::{SubstreamDirectory, SubstreamSegment};
-use crate::structs::sync::{MAJOR_SYNC_FBA, MAJOR_SYNC_FBB, MajorSyncInfo};
+use crate::structs::sync::{
+    MAJOR_SYNC_FBA, MAJOR_SYNC_FBB, MAX_MAJOR_SYNC_INTERVAL, MajorSyncInfo,
+};
 use crate::utils::bitstream_io::BsIoSliceReader;
 use crate::utils::errors::{AccessUnitError, FifoError, SubstreamError};
 use crate::utils::fifo::{ACCUMULATORS, Accumulator, FifoContribution, SUBSTREAMS};
@@ -68,6 +70,10 @@ pub struct AccessUnit {
     /// Indicates that the parser restarts the stream at this access unit: at a branch
     /// point the buffer-model conditions reject, or where `substream_info` changes.
     pub has_invalid_branch: bool,
+
+    /// Indicates that the extractor passed over bytes of the stream between the frame
+    /// parsed before this one and this one.
+    pub follows_lost_data: bool,
 }
 
 impl AccessUnit {
@@ -110,6 +116,7 @@ impl AccessUnit {
         au.extra_data = None;
         au.has_valid_branch = false;
         au.has_invalid_branch = false;
+        au.follows_lost_data = false;
 
         au.check_nibble = reader.get_n(4)?;
         au.access_unit_length = reader.get_n(12)?;
@@ -178,7 +185,7 @@ impl AccessUnit {
         let (sync_limit, too_far) = if state.format_sync == MAJOR_SYNC_FBB {
             (32, AccessUnitError::FbbSyncTooFar)
         } else {
-            (128, AccessUnitError::FbaSyncTooFar)
+            (MAX_MAJOR_SYNC_INTERVAL, AccessUnitError::FbaSyncTooFar)
         };
 
         if major_sync_interval > sync_limit {
@@ -265,6 +272,7 @@ impl AccessUnit {
         state.has_parsed_au = true;
         au.has_invalid_branch = state.segment_start;
         state.segment_start = false;
+        au.follows_lost_data = state.follows_lost_data;
         access_unit.record(&mut state.perf.access_unit_total);
 
         let au_end_pos = reader.position()?;
@@ -636,6 +644,7 @@ impl AccessUnit {
     pub fn update_decoder_state(&self, state: &mut DecoderState) -> Result<()> {
         state.has_valid_branch = self.has_valid_branch;
         state.has_invalid_branch = self.has_invalid_branch;
+        state.follows_lost_data = self.follows_lost_data;
         if let Some(major_sync_info) = &self.major_sync_info {
             major_sync_info.update_decoder_state(state)?;
         } else if !state.valid {

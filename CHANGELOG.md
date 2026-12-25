@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `decode --fill-gaps` keeps the length of a stream where a damaged frame costs more than 75 ms. It now fills up to 128 access units, 107 ms at 48 kHz, where the extractor skipped part of the stream, and still at most 75 ms anywhere else (#25). Comes from truehd
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

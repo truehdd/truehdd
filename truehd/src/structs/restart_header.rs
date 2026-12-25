@@ -17,7 +17,8 @@ use crate::log_or_err;
 use crate::process::decode::DecoderState;
 use crate::process::parse::{BranchConditions, ParserState};
 use crate::structs::sync::{
-    BASE_SAMPLING_RATE_CD, MAJOR_SYNC_FBA, MAJOR_SYNC_FBB, samples_per_75ms,
+    BASE_SAMPLING_RATE_CD, MAJOR_SYNC_FBA, MAJOR_SYNC_FBB, MAX_MAJOR_SYNC_INTERVAL,
+    samples_per_75ms,
 };
 use crate::utils::bitstream_io::BsIoSliceReader;
 use crate::utils::errors::RestartHeaderError;
@@ -674,13 +675,20 @@ impl RestartHeader {
         // is dated inside the access unit, so against the previous restart header's time
         // it only reads as a short gap. A jump the branch conditions reject counts all
         // the same: lost access units seldom leave a branch that meets them.
+        // The extractor resumes at a major sync, so what it skips can last as long as the
+        // stream goes between two, which is past the 75 ms allowed without that evidence.
         if valid && opens_access_unit && !state.substream_info_changed && state.gap_before == 0 {
             let ends = state
                 .substream_state()?
                 .output_timing
                 .wrapping_add(state.samples_per_au as u16);
             let gap = self.output_timing.wrapping_sub(ends) as usize;
-            if gap != 0 && gap <= samples_per_75ms(state.sampling_frequency) as usize {
+            let limit = if state.follows_lost_data {
+                MAX_MAJOR_SYNC_INTERVAL * state.samples_per_au
+            } else {
+                samples_per_75ms(state.sampling_frequency) as usize
+            };
+            if gap != 0 && gap <= limit {
                 state.gap_before = gap;
             }
         }

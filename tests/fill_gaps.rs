@@ -64,6 +64,28 @@ fn the_silence_takes_the_place_of_the_missing_access_unit() {
 }
 
 #[test]
+fn the_silence_covers_every_frame_a_damaged_header_costs() {
+    // One bad parity nibble loses the 127 access units up to the next major sync, 106 ms.
+    let clean = without("fba_2ch", None);
+    let mut damaged = clean.clone();
+    let first = (u16::from_be_bytes([clean[0], clean[1]]) & 0x0FFF) as usize * 2;
+    damaged[first] ^= 0x10;
+
+    let (clean_dir, _) = decode(&clean, &[]);
+    let (_plain_dir, plain) = decode(&damaged, &[]);
+    let (filled_dir, filled) = decode(&damaged, &["--fill-gaps"]);
+
+    assert_eq!(plain["samples"], 25 * 40);
+    assert_eq!(filled["samples"], 152 * 40);
+    assert_eq!(filled["filledSamples"], 127 * 40);
+
+    let au = 40 * 2 * 3;
+    let mut expected = std::fs::read(clean_dir.path().join("out.pcm")).unwrap();
+    expected[au..128 * au].fill(0);
+    assert!(std::fs::read(filled_dir.path().join("out.pcm")).unwrap() == expected);
+}
+
+#[test]
 fn the_metadata_after_a_gap_is_placed_after_the_silence() {
     // An Atmos stream whose last event is 384 access units in, 96 of them before the gap.
     let gapped = without("fba_atmos_dimtrim", Some(96));
