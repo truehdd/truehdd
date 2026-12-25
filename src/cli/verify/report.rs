@@ -186,7 +186,7 @@ impl StreamFacts {
 
     /// A sample position as seconds into the stream.
     fn sample_time(&self, sample: u64) -> Option<f64> {
-        (self.sampling_frequency != 0).then(|| sample as f64 / self.sampling_frequency as f64)
+        (self.sampling_frequency != 0).then_some(sample as f64 / self.sampling_frequency as f64)
     }
 
     fn duration_secs(&self) -> Option<f64> {
