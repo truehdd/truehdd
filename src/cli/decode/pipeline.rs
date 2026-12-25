@@ -5,7 +5,8 @@ use crate::cli::evo::{EvoKey, EvoVerifier};
 use crate::code::{self, Coded};
 use crate::damf::BedInstance;
 use crate::input::InputReader;
-use anyhow::{Result, anyhow};
+use crate::out::is_stdout;
+use anyhow::{Result, anyhow, bail};
 use crossbeam::channel::{Receiver, Sender, bounded};
 use crossbeam::thread::scope;
 use indicatif::ProgressBar;
@@ -606,8 +607,18 @@ struct PresentationOutputs {
 }
 
 impl PresentationOutputs {
-    fn handler_for(&mut self, slot: usize) -> &mut DecodeHandler {
-        if self.handlers[slot].is_none() {
+    fn handler_for(&mut self, slot: usize) -> Result<&mut DecodeHandler> {
+        let to_stdout = self.base_path.as_deref().is_some_and(is_stdout);
+        if to_stdout && slot == 3 {
+            bail!(
+                "presentation 3 is written as an Atmos master and cannot go to stdout; select another with --presentation"
+            );
+        }
+        // Stdout is one stream whichever presentation a segment is decoded from, so one
+        // handler sees every change of layout.
+        let index = if to_stdout { 0 } else { slot };
+
+        if self.handlers[index].is_none() {
             let format = if slot == 3 {
                 if self.requested_format != AudioFormat::Caf {
                     info!(
@@ -646,10 +657,10 @@ impl PresentationOutputs {
             if slot == 3 {
                 handler.set_declared_bed(self.declared_bed.clone());
             }
-            self.handlers[slot] = Some(handler);
+            self.handlers[index] = Some(handler);
         }
 
-        self.handlers[slot].as_mut().unwrap()
+        Ok(self.handlers[index].as_mut().unwrap())
     }
 
     fn finalize_all(&mut self) -> Result<()> {
@@ -744,9 +755,10 @@ fn run_writer_main(
                         continue;
                     };
 
-                    let handler = outputs.handler_for(slot);
-                    if let Err(e) = process_frame(handler, decoded, gap, stream_au, stream_time, pb)
-                    {
+                    let result = outputs.handler_for(slot).and_then(|handler| {
+                        process_frame(handler, decoded, gap, stream_au, stream_time, pb)
+                    });
+                    if let Err(e) = result {
                         outputs.finalize_best_effort();
                         return Err(PipelineError::Write(e));
                     }
@@ -817,7 +829,9 @@ fn process_frame(
     stream_time: f64,
     pb: Option<&ProgressBar>,
 ) -> Result<()> {
-    if decoded.substream_info_changed || handler.segment_cannot_hold(&decoded) {
+    if handler.writes_to_stdout() {
+        handler.check_raw_layout(&decoded)?;
+    } else if decoded.substream_info_changed || handler.segment_cannot_hold(&decoded) {
         handler.handle_stream_restart(stream_au)?;
     }
 

@@ -1,4 +1,5 @@
 use crate::caf::{CAFWriter, ChannelLabel as CafChannelLabel};
+use crate::out::AudioStdout;
 use crate::wav::WAVWriter;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -93,15 +94,22 @@ pub fn caf_channel_labels(labels: &[ChannelLabel]) -> Vec<CafChannelLabel> {
 }
 
 pub enum AudioWriter {
-    Pcm(BufWriter<File>),
+    Pcm(BufWriter<Box<dyn Write>>),
     Caf(CAFWriter<BufWriter<File>>),
     W64(WAVWriter<File>),
 }
 
 impl AudioWriter {
     pub fn create_pcm(path: PathBuf) -> anyhow::Result<Self> {
-        let pcm_writer = BufWriter::new(File::create(path)?);
-        Ok(AudioWriter::Pcm(pcm_writer))
+        Ok(Self::pcm(Box::new(File::create(path)?)))
+    }
+
+    pub fn pcm_to_stdout() -> Self {
+        Self::pcm(Box::new(AudioStdout))
+    }
+
+    fn pcm(destination: Box<dyn Write>) -> Self {
+        AudioWriter::Pcm(BufWriter::new(destination))
     }
 
     /// `channel_labels` is the order the decoder produced, one label per written
