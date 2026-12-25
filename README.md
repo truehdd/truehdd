@@ -177,7 +177,9 @@ Arguments:
   <INPUT>  Input TrueHD bitstream (use "-" for stdin)
 
 Options:
-      --output-path <PATH>       Output path for audio and metadata files
+      --output-path <PATH>       Output path for audio and metadata files, or "-" to write raw
+                                 PCM to stdout, which takes --format pcm and a single
+                                 presentation from 0 to 2
       --format <FORMAT>          Audio format for output (presentation 3 always uses CAF)
                                  [default: caf] [possible values: caf, pcm, w64]
       --presentation <SELECTION> Presentations to decode: an index (0-3), a list (0,1,3), "all",
@@ -225,6 +227,12 @@ When `--output-path` is specified, the tool generates appropriate output files:
 
 
 - **Multiple presentations:** selecting a list, `all`, or several presentations suffixes every output with its presentation index, for example `output_p1.caf` and `output_p3.atmos`, even when only one presentation turns out to exist. Selected presentations are decoded in a single pass, sharing the work their substreams have in common.
+
+**Standard Output:**
+
+`--output-path -` writes the audio to stdout while it is decoded, for another program to read. It is the raw PCM a `.pcm` file would hold, so it needs `--format pcm`, and the reader has to be told the sampling rate and the channels, which the log gives on stderr. Only one presentation can be written, and `--json` and `--metadata-only` are refused.
+
+Object audio needs its metadata beside it and cannot be written to stdout. The default selection picks it whenever the stream has it, so select presentation 0, 1 or 2 for an Atmos stream. Raw PCM cannot state a change of layout either: where the sampling rate, the channels or their order change part way through a stream, what came before is written and the decode ends with exit code 6. It ends with the same code, and without a message, when the reader closes the pipe.
 
 **Metadata Only:**
 
@@ -360,6 +368,9 @@ truehdd decode --presentation all audio.thd --output-path decoded_audio
 
 # Decode from ffmpeg pipe
 ffmpeg -i movie.mkv -c copy -f truehd - | truehdd decode - --output-path audio
+
+# Play the stereo presentation of a 48 kHz stream while it decodes
+truehdd decode --presentation 0 --format pcm --output-path - audio.thd | ffplay -f s24le -ar 48000 -ch_layout stereo -
 ```
 
 ## License

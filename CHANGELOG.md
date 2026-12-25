@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `decode --output-path -` writes raw PCM to stdout, for a player or an encoder to read as it is decoded (#28). It needs `--format pcm` and a single presentation, and refuses object audio, `--json` and `--metadata-only`. A stream that changes its layout part way through ends the decode with exit code 6, since raw PCM cannot state the change. An output file named `-` is now reached as `./-`
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

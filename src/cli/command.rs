@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::out::is_stdout;
 use clap::{Args, Parser as ClapParser, Subcommand, ValueEnum};
 
 pub const VERSION_INFO: &str = concat!(
@@ -283,7 +284,8 @@ pub struct DecodeArgs {
     #[arg(value_name = "INPUT")]
     pub input: PathBuf,
 
-    /// Output path for audio and metadata files.
+    /// Output path for audio and metadata files, or "-" to write raw PCM to stdout, which
+    /// takes --format pcm and a single presentation from 0 to 2.
     #[arg(long, value_name = "PATH")]
     pub output_path: Option<PathBuf>,
 
@@ -333,4 +335,23 @@ pub struct DecodeArgs {
     /// @FILE holding hex. Mismatches warn, or abort under --strict.
     #[arg(long, value_name = "KEY", value_parser = crate::cli::evo::parse_key)]
     pub evo_key: Option<crate::cli::evo::EvoKey>,
+}
+
+impl DecodeArgs {
+    /// Refuses the options that cannot be served when the audio goes to stdout.
+    pub fn check_stdout(&self) -> Result<(), &'static str> {
+        if !self.output_path.as_deref().is_some_and(is_stdout) {
+            Ok(())
+        } else if self.format != AudioFormat::Pcm {
+            Err("'--output-path -' writes raw PCM and needs '--format pcm'")
+        } else if !self.presentation.is_single_output() {
+            Err("'--output-path -' takes a single '--presentation'")
+        } else if self.json {
+            Err("'--json' prints on stdout as well and cannot be used with '--output-path -'")
+        } else if self.metadata_only {
+            Err("'--metadata-only' writes no audio and cannot be used with '--output-path -'")
+        } else {
+            Ok(())
+        }
+    }
 }

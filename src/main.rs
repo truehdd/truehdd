@@ -1,5 +1,6 @@
 use anyhow::Result;
-use clap::Parser as ClapParser;
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser as ClapParser};
 use cli::command::{Cli, Commands, LogFormat};
 use cli::decode::cmd_decode;
 use cli::info::cmd_info;
@@ -31,6 +32,13 @@ const ERROR_TARGET: &str = "truehdd::error";
 
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
+    if let Commands::Decode(args) = &cli.command
+        && let Err(message) = args.check_stdout()
+    {
+        Cli::command()
+            .error(ErrorKind::ArgumentConflict, message)
+            .exit();
+    }
 
     match run(&cli) {
         Ok(()) => std::process::ExitCode::from(exit::SUCCESS as u8),

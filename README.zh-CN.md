@@ -176,7 +176,8 @@ truehdd verify --json movie.thd
   <输入文件>  TrueHD 码流文件（使用 "-" 读取标准输入）
 
 选项:
-      --output-path <PATH>       音频和元数据文件的输出路径
+      --output-path <PATH>       音频和元数据文件的输出路径；"-" 表示将原始 PCM 写入标准输出，
+                                 需要 --format pcm，且只能选择 0 至 2 中的一个表现
       --format <FORMAT>          音频输出格式（表现索引 3 始终使用 CAF 格式）
                                  [默认: caf] [可选值: caf, pcm, w64]
       --presentation <SELECTION> 要解码的表现：索引 (0-3)、列表 (0,1,3)、"all"，
@@ -222,6 +223,12 @@ truehdd verify --json movie.thd
 
 
 - **多个表现：** 当选择列表、`all` 或多个表现时，每个输出文件都会带上表现索引后缀，例如 `output_p1.caf` 与 `output_p3.atmos`；即使实际只存在一个表现也是如此。所选表现在一次解码中完成，共用各子流之间重叠的运算。
+
+**标准输出：**
+
+`--output-path -` 在解码的同时将音频写入标准输出，供其他程序读取。内容与 `.pcm` 文件相同，均为原始 PCM，因此需要 `--format pcm`，并且须另行告知读取方采样率与声道；二者会在标准错误输出的日志中给出。只能写出一个表现，且不能与 `--json` 或 `--metadata-only` 同时使用。
+
+对象音频必须附带元数据，因此无法写入标准输出。只要流中含有对象音频，默认选择就会选中它，所以对 Atmos 流应指定表现 0、1 或 2。原始 PCM 也无法表示布局的变化：若采样率、声道或声道顺序在流的中途改变，则写出此前的音频后以退出码 6 结束。读取方关闭管道时，同样以该退出码结束，且不输出任何信息。
 
 **仅输出元数据：**
 
@@ -357,6 +364,9 @@ truehdd decode --presentation all audio.thd --output-path decoded_audio
 
 # 从 ffmpeg 管道解码
 ffmpeg -i movie.mkv -c copy -f truehd - | truehdd decode - --output-path audio
+
+# 边解码边播放 48 kHz 流的立体声表现
+truehdd decode --presentation 0 --format pcm --output-path - audio.thd | ffplay -f s24le -ar 48000 -ch_layout stereo -
 ```
 
 ## 开源协议

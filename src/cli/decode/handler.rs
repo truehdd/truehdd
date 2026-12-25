@@ -3,7 +3,8 @@ use crate::caf::{CAFWriter, parse_caf_file};
 use crate::cli::command::{AudioFormat, FrameRate, WarpMode};
 use crate::code;
 use crate::damf::{BedInstance, Configuration, Data, Event};
-use anyhow::Result;
+use crate::out::is_stdout;
+use anyhow::{Result, bail};
 use indicatif::ProgressBar;
 use log::{info, warn};
 use std::fs::File;
@@ -412,6 +413,31 @@ impl DecodeHandler {
                 || self.buffered_sample_rate != decoded.sampling_frequency)
     }
 
+    pub(crate) fn writes_to_stdout(&self) -> bool {
+        self.output_path.as_deref().is_some_and(is_stdout)
+    }
+
+    /// Fails where `decoded` is in another layout than the raw PCM ahead of it, which has
+    /// no header to state a second one in. The order of the channels is part of it.
+    pub(crate) fn check_raw_layout(
+        &self,
+        decoded: &truehd::process::decode::DecodedAccessUnit,
+    ) -> Result<()> {
+        if self.segment_cannot_hold(decoded)
+            || (self.buffered_channel_count != 0
+                && self.buffered_channel_labels != decoded.channel_labels)
+        {
+            bail!(
+                "the stream changes from {:?} at {} Hz to {:?} at {} Hz, which raw PCM on stdout cannot state; decode it to files instead",
+                self.buffered_channel_labels,
+                self.buffered_sample_rate,
+                decoded.channel_labels,
+                decoded.sampling_frequency
+            );
+        }
+        Ok(())
+    }
+
     /// Starts a new segment, named after `stream_au`, the stream's access unit index.
     pub(crate) fn handle_stream_restart(&mut self, stream_au: u64) -> Result<()> {
         info!(
@@ -800,7 +826,13 @@ impl DecodeHandler {
             self.calculate_and_cache_channel_count(decoded);
             let channel_count = self.effective_channel_count.unwrap();
 
-            if let Some(ref base_path) = self.output_path {
+            if self.writes_to_stdout() {
+                info!(
+                    "Writing raw PCM to stdout: 24-bit little-endian, {} Hz, {:?}",
+                    decoded.sampling_frequency, self.channel_labels
+                );
+                self.audio_writer = Some(AudioWriter::pcm_to_stdout());
+            } else if let Some(ref base_path) = self.output_path {
                 let audio_path = if self.has_atmos {
                     self.get_atmos_audio_path(base_path)
                 } else {
